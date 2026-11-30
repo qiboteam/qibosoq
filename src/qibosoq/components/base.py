@@ -65,6 +65,7 @@ class OperationCode(IntEnum):
     EXECUTE_PULSE_SEQUENCE = auto()
     EXECUTE_PULSE_SEQUENCE_RAW = auto()
     EXECUTE_SWEEPS = auto()
+    GET_FIRMWARE_CONFIG = auto()
 
 
 @dataclass

@@ -103,6 +103,8 @@ def execute_program(data: dict, qick_soc: QickSoc) -> dict:
         (dict): dictionary with two keys (i, q) to lists of values
     """
     opcode = OperationCode(data["operation_code"])
+    if opcode is OperationCode.GET_FIRMWARE_CONFIG:
+        return qick_soc.get_cfg()
     args = []
 
     # soft_avgs is the deprecated name of rounds, still sent by older clients

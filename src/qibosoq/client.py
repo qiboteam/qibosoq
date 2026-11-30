@@ -6,7 +6,9 @@ import socket
 from dataclasses import asdict
 from typing import List, Tuple
 
-from qibosoq.components.base import Parameter
+from qick import QickConfig
+
+from qibosoq.components.base import OperationCode, Parameter
 
 
 class QibosoqError(RuntimeError):
@@ -33,8 +35,8 @@ class BufferLengthError(QibosoqError):
     """
 
 
-def connect(server_commands: dict, host: str, port: int) -> Tuple[list, list]:
-    """Open a connection with the server and executes the commands."""
+def send_commands(server_commands: dict, host: str, port: int) -> dict:
+    """Send the commands to the server and return its decoded reply."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.connect((host, port))
         msg_encoded = bytes(json.dumps(server_commands), "utf-8")
@@ -58,7 +60,23 @@ def connect(server_commands: dict, host: str, port: int) -> Tuple[list, list]:
             if re.search(buffer_overflow, results) is not None:
                 raise BufferLengthError(results)
             raise QibosoqError(results)
-        return results["i"], results["q"]
+        return results
+
+
+def connect(server_commands: dict, host: str, port: int) -> Tuple[list, list]:
+    """Open a connection with the server and executes the commands."""
+    results = send_commands(server_commands, host, port)
+    return results["i"], results["q"]
+
+
+def get_firmware_config(host: str, port: int) -> QickConfig:
+    """Ask the server for the configuration of the loaded firmware.
+
+    It lists the generators, readouts and buffers of the board, as qick
+    reports them.
+    """
+    server_commands = {"operation_code": OperationCode.GET_FIRMWARE_CONFIG}
+    return QickConfig(send_commands(server_commands, host, port))
 
 
 def convert_commands(obj_dictionary: dict) -> dict:
