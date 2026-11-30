@@ -7,7 +7,6 @@ import qick
 
 qick.QickSoc = None
 
-import qibosoq.configuration
 from qibosoq.components.base import Config, Parameter, Qubit, Sweeper
 from qibosoq.components.pulses import Measurement, Rectangular
 from qibosoq.programs.sweepers import ExecuteSweeps, ExecuteSweepsV2, reversed_sweepers
@@ -15,8 +14,7 @@ from qibosoq.programs.sweepers import ExecuteSweeps, ExecuteSweepsV2, reversed_s
 
 @pytest.fixture(params=[False, True])
 def soc(request):
-    qibosoq.configuration.IS_MULTIPLEXED = request.param
-    if qibosoq.configuration.IS_MULTIPLEXED:
+    if request.param:
         file = "qick_config_multiplexed.json"
     else:
         file = "qick_config_standard.json"

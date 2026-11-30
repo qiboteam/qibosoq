@@ -7,7 +7,6 @@ import qick
 
 qick.QickSoc = None
 
-import qibosoq.configuration
 from qibosoq.components.base import Config, Qubit
 from qibosoq.components.pulses import (
     Arbitrary,
@@ -22,8 +21,7 @@ from qibosoq.programs.pulse_sequence import ExecutePulseSequence, ExecutePulseSe
 
 @pytest.fixture(params=[False, True])
 def soc(request):
-    qibosoq.configuration.IS_MULTIPLEXED = request.param
-    if qibosoq.configuration.IS_MULTIPLEXED:
+    if request.param:
         file = "qick_config_multiplexed.json"
     else:
         file = "qick_config_standard.json"
@@ -712,12 +710,7 @@ def mux_readout(adc, frequency, start_delay=0, dac=6, **kw):
     return pulse
 
 
-@pytest.mark.parametrize("is_multiplexed", [False, True])
-def test_v2_mux_detected_per_generator(
-    soc_v2_multiplexed, soc_v2_static, is_multiplexed, monkeypatch
-):
-    """tProc v2 programs ignore the global IS_MULTIPLEXED."""
-    monkeypatch.setattr(qibosoq.configuration, "IS_MULTIPLEXED", is_multiplexed)
+def test_v2_mux_detected_per_generator(soc_v2_multiplexed, soc_v2_static):
     sequence = [mux_readout(0, 100), mux_readout(1, 400)]
     mux = ExecutePulseSequenceV2(soc_v2_multiplexed, Config(), sequence, [Qubit()])
     assert mux.mux_group_pulses == ["mux_ro_6_0_1"]
@@ -846,9 +839,8 @@ def test_v2_measurement_with_mux_readouts(soc_v2_multiplexed):
 
 
 @pytest.mark.parametrize("freqs", [(200, 500), (7226, 7300)])
-def test_v1_mux_readouts_demodulate_the_played_tones(freqs, monkeypatch, mocker):
+def test_v1_mux_readouts_demodulate_the_played_tones(freqs, mocker):
     """tProc v1 frequencies are relative, qick adds the mixer to the readouts."""
-    monkeypatch.setattr(qibosoq.configuration, "IS_MULTIPLEXED", True)
     soc = qick.QickConfig(
         str(pathlib.Path(__file__).parent / "qick_config_multiplexed.json")
     )
@@ -889,3 +881,16 @@ def test_v2_readout_config_waits_for_the_previous_acquisition(soc_v2):
             windows.append((now + macro.t, now + macro.t + sequence[0].duration))
     assert len(configs) == 2
     assert configs[1] >= windows[0][1]
+
+
+@pytest.mark.parametrize(
+    "file, is_mux",
+    [("qick_config_standard.json", False), ("qick_config_multiplexed.json", True)],
+)
+def test_v1_mux_detected_from_firmware(file, is_mux):
+    """tProc v1 programs are multiplexed if the board has a mux generator."""
+    soc = qick.QickConfig(str(pathlib.Path(__file__).parent / file))
+    sequence = [mux_readout(0, 100)]
+    program = ExecutePulseSequence(soc, Config(), sequence, [Qubit()])
+    assert program.is_mux is is_mux
+    assert program.firmware.has_mux_gens is is_mux
