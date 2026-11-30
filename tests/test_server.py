@@ -1,4 +1,5 @@
 import importlib
+import json
 import pathlib
 import sys
 import types
@@ -189,6 +190,20 @@ def test_execute_program(mocker, soc):
     soc["tprocs"][0]["pmem_size"] = 10
     with pytest.raises(RuntimeError):
         execute_program(commands, soc)
+
+
+@pytest.mark.parametrize("tproc_version", [1, 2])
+def test_execute_program_get_firmware_config(soc, soc_v2, tproc_version):
+    server.TPROC_VERSION = tproc_version
+    board = soc if tproc_version == 1 else soc_v2
+    # the request carries no cfg, sequence or qubits
+    commands = {"operation_code": OperationCode.GET_FIRMWARE_CONFIG}
+
+    result = execute_program(commands, board)
+
+    assert result == board.get_cfg()
+    # the handler sends the result as JSON
+    assert json.loads(json.dumps(result)) == board.get_cfg()
 
 
 def test_execute_program_v2(mocker, soc_v2):

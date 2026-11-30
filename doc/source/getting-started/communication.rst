@@ -47,18 +47,25 @@ If the operation code is ``OperationCode.EXECUTE_SWEEPS = 3`` then also another 
         "sweepers": list
     }
 
+If the operation code is ``OperationCode.GET_FIRMWARE_CONFIG = 4``, the dictionary needs only the operation code:
+
+.. code-block::
+
+    commands = {"operation_code": 4}
+
 Let's now analyze element by element every key and value contained in the dictionary.
 
 
 operation_code
 --------------
 
-The operation code can be an int from 1 to 3, but it is better to initially have it as a :class:`qibosoq.components.base.OperationCode` instance.
-Therefore, it can assume three different values:
+The operation code can be an int from 1 to 4, but it is better to initially have it as a :class:`qibosoq.components.base.OperationCode` instance.
+Therefore, it can assume four different values:
 
 #. EXECUTE_PULSE_SEQUENCE: to execute an arbitrary pulse sequence (with a ``AveragerQickProgram``) and a standard integrated acquisition
 #. EXECUTE_PULSE_SEQUENCE_RAW: to execute an arbitrary pulse sequence, but with a non integrated acquistion
 #. EXECUTE_SWEEPS: to execute experiments that involve sweepers, fast scan of pulse parameters, with a ``NDAveragerQickProgram``
+#. GET_FIRMWARE_CONFIG: to read the configuration of the firmware loaded on the board, without executing any program
 
 .. code-block:: python
 
@@ -181,7 +188,7 @@ Sending results
 """""""""""""""
 
 For every possible ``operation_code``, ``qibosoq`` has to return some values.
-These are returned in a json-serialized dictionary:
+For the operation codes that execute a program, these are returned in a json-serialized dictionary:
 
 .. code-block:: python
 
@@ -198,6 +205,10 @@ The shape of "i" ("q") is
 * for operation_code ``EXECUTE_SWEEPS``
     * if ``average`` is false: (adc_channels, number_of_readouts, number_of_points, number_of_shots)
     * if ``average`` is true: (adc_channels, number_of_readouts, number_of_points)
+
+For operation_code ``GET_FIRMWARE_CONFIG``, the server returns instead the configuration dictionary of the board, as given by ``QickSoc.get_cfg()``.
+It describes the tProcessor, the generators, the readouts and their buffers (for example, whether a buffer is weighted).
+The client can rebuild the ``qick.QickConfig`` object from it, which is what :func:`qibosoq.client.get_firmware_config` does.
 
 Note that the server can also send a different thing: errors.
 When the server encounters an error, in the communication protocol, in the json de-serialization or during the execution, it does not crash but raises an error that get's logged in the server and sent through the open socket so that also the client can see it.

@@ -1,7 +1,9 @@
 import json
+import pathlib
 
 import numpy as np
 import pytest
+import qick
 
 from qibosoq.client import (
     BufferLengthError,
@@ -10,6 +12,7 @@ from qibosoq.client import (
     connect,
     convert_commands,
     execute,
+    get_firmware_config,
 )
 from qibosoq.components.base import Config, OperationCode, Parameter, Qubit, Sweeper
 from qibosoq.components.pulses import Rectangular
@@ -244,3 +247,34 @@ def test_exceptions(mocker, server_commands):
     recv_result = "This is an example error"
     with pytest.raises(QibosoqError):
         _ = connect(converted, "0.0.0.0", 1000)
+
+
+def test_get_firmware_config(mocker):
+    global recv_result
+    file = pathlib.Path(__file__).parent / "qick_config_v2_standard.json"
+    recv_result = json.loads(file.read_text())
+
+    sent = []
+    mocker.patch("socket.socket.connect", new_callable=lambda: mock_connect)
+    mocker.patch(
+        "socket.socket.send", new_callable=lambda: lambda _, msg: sent.append(msg)
+    )
+    mocker.patch("socket.socket.recv", new_callable=lambda: mock_recv_with_result)
+
+    soccfg = get_firmware_config("0.0.0.0", 1000)
+
+    assert json.loads(sent[1]) == {"operation_code": OperationCode.GET_FIRMWARE_CONFIG}
+    assert isinstance(soccfg, qick.QickConfig)
+    assert soccfg.get_cfg() == recv_result
+
+
+def test_get_firmware_config_error(mocker):
+    global recv_result
+    recv_result = "This is an example error"
+
+    mocker.patch("socket.socket.connect", new_callable=lambda: mock_connect)
+    mocker.patch("socket.socket.send", new_callable=lambda: mock_send)
+    mocker.patch("socket.socket.recv", new_callable=lambda: mock_recv_with_result)
+
+    with pytest.raises(QibosoqError):
+        get_firmware_config("0.0.0.0", 1000)

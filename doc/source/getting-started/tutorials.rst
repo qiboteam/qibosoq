@@ -49,6 +49,24 @@ A standard program will be executed with something like:
 
     i_values, q_values = execute(server_commands, HOST, PORT)
 
+Reading the firmware configuration
+""""""""""""""""""""""""""""""""""
+
+Before sending any program, a client can ask the server which firmware is loaded on the board.
+The :func:`qibosoq.client.get_firmware_config` function returns a ``qick.QickConfig`` object, which lists the tProcessor, the generators and the readouts of the board:
+
+.. code-block:: python
+
+    from qibosoq.client import get_firmware_config
+
+    soccfg = get_firmware_config(HOST, PORT)
+
+    print(soccfg)  # human-readable description of the firmware
+    for ch, readout in enumerate(soccfg["readouts"]):
+        print(ch, readout["ro_type"], readout["has_weights"])
+
+``qick`` warns if the ``qick`` versions of the client and of the board are different.
+
 Execution of a sequence of pulses
 """""""""""""""""""""""""""""""""
 
