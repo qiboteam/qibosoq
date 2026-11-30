@@ -153,8 +153,7 @@ class FluxProgram(BaseProgram):
         for qubit in self.qubits:
             if qubit.dac is not None:
                 flux_ch = qubit.dac
-                is_ch_mux = "n_tones" in self.soccfg["gens"][flux_ch]
-                if not is_ch_mux:
+                if not self.firmware.gens[flux_ch].is_mux:
                     self.declare_gen(flux_ch, nqz=1)
 
     def body(self):
@@ -394,8 +393,7 @@ class FluxProgramV2(BaseProgramV2):
         for qubit in self.qubits:
             if qubit.dac is not None:
                 flux_ch = qubit.dac
-                is_ch_mux = "n_tones" in self.soccfg["gens"][flux_ch]
-                if not is_ch_mux:
+                if not self.firmware.gens[flux_ch].is_mux:
                     self.declare_gen(flux_ch, nqz=1)
 
     def declare_gen_and_ro(self, sequence: List[Pulse]):

@@ -22,16 +22,17 @@ from qibosoq.components.pulses import (
     Pulse,
     Rectangular,
 )
+from qibosoq.firmware import Firmware
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
 
 
-def check_not_mux(soccfg, pulse: Pulse):
+def check_not_mux(firmware: Firmware, pulse: Pulse):
     """Raise if a pulse that is not a multiplexed readout targets a mux generator.
 
     A mux generator only plays the readout tones declared with it.
     """
-    if "n_tones" in soccfg["gens"][pulse.dac]:
+    if firmware.gens[pulse.dac].is_mux:
         raise ValueError(
             f"Generator {pulse.dac} is multiplexed and only plays readout pulses, "
             f"but got a {pulse.type} pulse ({pulse.name})."
@@ -76,6 +77,7 @@ class BaseProgram(QickProgram):
         """
         self.soc = soc
         self.soccfg = soc  # this is used by qick
+        self.firmware = Firmware.from_soccfg(soc)
 
         self.sequence = sequence
         self.pulse_sequence = [elem for elem in sequence if isinstance(elem, Pulse)]
@@ -84,8 +86,9 @@ class BaseProgram(QickProgram):
         # general settings
         self.ro_time_of_flight = qpcfg.ro_time_of_flight
 
-        # mux settings
-        self.is_mux = qibosoq_cfg.IS_MULTIPLEXED
+        # mux settings: tProc v1 programs multiplex all the readouts if the
+        # board has a mux generator
+        self.is_mux = self.firmware.has_mux_gens
         self.readouts_per_experiment = len(
             [elem for elem in self.sequence if elem.type == "readout"]
         )
@@ -121,7 +124,7 @@ class BaseProgram(QickProgram):
 
             if gen_ch not in ch_already_declared:
                 ch_already_declared.append(gen_ch)
-                check_not_mux(self.soccfg, pulse)
+                check_not_mux(self.firmware, pulse)
                 sampling_rate = self.soccfg["gens"][gen_ch]["fs"]
                 zone = 1 if freq < sampling_rate / 2 else 2
                 self.declare_gen(gen_ch, nqz=zone)
@@ -472,6 +475,7 @@ class BaseProgramV2(AveragerProgramV2):
         """
         self.soc = soc
         self.soccfg = soc  # this is used by qick
+        self.firmware = Firmware.from_soccfg(soc)
         self.sequence = sequence
         self.pulse_sequence = [elem for elem in sequence if isinstance(elem, Pulse)]
         self.element_index = {id(elem): idx for idx, elem in enumerate(sequence)}
@@ -567,15 +571,15 @@ class BaseProgramV2(AveragerProgramV2):
 
     def is_mux_gen(self, gen_ch: int) -> bool:
         """Return whether a generator is multiplexed (plays several tones)."""
-        return "n_tones" in self.soccfg["gens"][gen_ch]
+        return self.firmware.gens[gen_ch].is_mux
 
     def is_static_readout(self, adc_ch: int) -> bool:
         """Return whether a readout is configured by PYNQ, not by the tProc.
 
-        Only tProc-controlled readouts have ``tproc_ctrl``. The others (e.g. PFB
-        readouts) take their frequency in declare_readout, fixed per program.
+        Static readouts (e.g. PFB readouts) take their frequency in
+        declare_readout, fixed per program.
         """
-        return "tproc_ctrl" not in self.soccfg["readouts"][adc_ch]
+        return not self.firmware.readouts[adc_ch].tproc_controlled
 
     def declare_nqz_zones(self, pulse_sequence: List[Pulse]):
         """Declare nqz zone (1-2) for a given PulseSequence.
@@ -614,7 +618,7 @@ class BaseProgramV2(AveragerProgramV2):
             ch_to_pulses.setdefault(pulse.dac, []).append(pulse)
 
         for pulses in ch_to_pulses.values():
-            check_not_mux(self.soccfg, pulses[0])
+            check_not_mux(self.firmware, pulses[0])
             self.declare_nqz_zones(pulses)
 
     def declare_readout_freq(self):
@@ -892,7 +896,7 @@ class BaseProgramV2(AveragerProgramV2):
             tones = self.mux_tones.setdefault(elem.dac, [])
             tone = next((tone for tone in tones if tone.adc == elem.adc), None)
             if tone is None:
-                n_tones = self.soccfg["gens"][elem.dac]["n_tones"]
+                n_tones = self.firmware.gens[elem.dac].n_tones
                 if len(tones) == n_tones:
                     raise ValueError(
                         f"Multiplexed generator {elem.dac} supports {n_tones} tones "
