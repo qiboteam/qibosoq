@@ -308,6 +308,38 @@ A sweeper is a fast scan on a pulse parameter, executed on the FPGA logic to max
     [[1, 2, 3]] + 1j * [[6, 7, 8]]
 
 
+Weighted readouts
+"""""""""""""""""
+
+On a firmware with weighted buffers (tProc v2), each readout sample can be weighted before the average, for example with an optimal integration kernel.
+The weights are given for each ADC, as complex values with I and Q between -1 and 1, in the ``weights`` key of the commands:
+
+.. code-block:: python
+
+    import numpy as np
+
+    from qibosoq.client import execute, get_firmware_config
+
+    soccfg = get_firmware_config(HOST, PORT)
+    readout = soccfg["readouts"][0]
+    assert readout["has_weights"]
+
+    # weights for a readout of 1 us, at most readout["wgt_maxlen"] samples
+    n_samples = int(1 * readout["f_output"])
+    kernel = np.exp(-np.linspace(0, 3, n_samples)) * np.exp(1j * np.pi / 4)
+
+    server_commands = {
+        "operation_code": OperationCode.EXECUTE_PULSE_SEQUENCE,
+        "cfg": config,
+        "sequence": sequence,
+        "qubits": [qubit],
+        "weights": {0: kernel},
+    }
+
+    i, q = execute(server_commands, HOST, PORT)
+
+The weights are resampled to the readout length, so their number of samples does not need to match it exactly.
+
 Example of a qubit spectroscopy
 """""""""""""""""""""""""""""""
 
