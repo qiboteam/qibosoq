@@ -29,6 +29,14 @@ logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
 MAX_WEIGHT = 2**15 - 2
 """Largest weight of a weighted buffer, which qick uses as weight 1."""
 
+WEIGHTED_BUFFER_GAIN = -1j * MAX_WEIGHT / 2**16
+"""Gain of the weighted buffer with weight 1, measured on hardware.
+
+In ``axis_weighted_buffer`` (1.2, 1.3), the matched filter takes the upper 16
+bits as I while qick puts I in the lower ones (-j), and keeps bits 31..16 of
+the products with the weights (1/2).
+"""
+
 
 def check_not_mux(firmware: Firmware, pulse: Pulse):
     """Raise if a pulse that is not a multiplexed readout targets a mux generator.
@@ -758,19 +766,38 @@ class BaseProgramV2(AveragerProgramV2):
             np.int16
         )
 
-    def weights_offset(self, ch: int) -> complex:
-        """Return the offset correction of a readout with weights.
+    def correct_weighted(self, ch: int, data: np.ndarray, per_sample: bool = False):
+        """Turn the (..., 2) I/Q values of a weighted buffer into ``w * x``.
 
-        qick subtracts the IQ offset of the readout as if all weights were 1,
-        while weights ``w`` turn it into ``offset * mean(w)``.
+        The weighted buffer reads I and Q swapped and drops 16 bits of the
+        product of the samples with the weights, so it returns
+        ``WEIGHTED_BUFFER_GAIN * w * x`` (measured on hardware, qick does not
+        correct it). This holds also without weights, with qick's defaults.
+        qick also removes the IQ offset of the readout as if the gain and
+        the weights were 1.
+
+        ``per_sample`` is for decimated traces, where sample ``k`` has weight
+        ``w[k]``. Otherwise the values are averages over the readout, with
+        weight ``mean(w)``. Values of unweighted buffers are returned as they are.
         """
+        if not self.firmware.readouts[ch].has_weights:
+            return data
         weights = self.ro_chs[ch].get("weights")
-        if weights is None:
-            return 0
-        # TODO: assumes the buffer computes w * x, to be verified on hardware
-        mean = complex(weights[:, 0].mean(), weights[:, 1].mean()) / MAX_WEIGHT
+        weight: Union[complex, np.ndarray] = 1
+        if weights is not None:
+            per_weight = (weights[:, 0] + 1j * weights[:, 1]) / MAX_WEIGHT
+            weight = per_weight if per_sample else complex(per_weight.mean())
         offset = self._ro_offset(ch, self.ro_chs[ch].get("ro_config")) * (1 + 1j)
-        return offset * (1 - mean)
+        values = np.asarray(data, dtype=float) @ np.array([1, 1j])
+        values = (values + offset) / WEIGHTED_BUFFER_GAIN - weight * offset
+        return np.stack([values.real, values.imag], axis=-1)
+
+    def correct_decimated(self, traces: List[np.ndarray]) -> List[np.ndarray]:
+        """Correct the decimated traces of ``acquire_decimated``, one per readout."""
+        return [
+            self.correct_weighted(ch, trace, per_sample=True)
+            for trace, ch in zip(traces, self.ro_chs)
+        ]
 
     def execute_readout(self, readout: Element):
         """Schedule a v2 readout, with or without a DAC pulse.
@@ -1042,8 +1069,7 @@ class BaseProgramV2(AveragerProgramV2):
         # Each array has shape (...sweep_dims..., 2) where [..., 0]=I, [..., 1]=Q.
         toti, totq = [], []
         for data, ch in zip(buf, self.ro_chs):
-            correction = self.weights_offset(ch)
-            data = np.array(data) + np.array([correction.real, correction.imag])
+            data = self.correct_weighted(ch, np.array(data))
             toti.append(data[..., 0].tolist())
             totq.append(data[..., 1].tolist())
         return toti, totq
@@ -1059,8 +1085,7 @@ class BaseProgramV2(AveragerProgramV2):
             shots = np.moveaxis(raw.astype(float), self.avg_level, -3)
             if not ro["edge_counting"]:
                 shots = shots / ro["length"] - self._ro_offset(ch, ro.get("ro_config"))
-                correction = self.weights_offset(ch)
-                shots = shots + np.array([correction.real, correction.imag])
+                shots = self.correct_weighted(ch, shots)
             # -> (2, reads, *sweeps, reps)
             shots = np.moveaxis(shots, [-1, -2], [0, 1])
             if shots.ndim > 4:

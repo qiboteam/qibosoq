@@ -228,8 +228,10 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
         if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
             # rounds reruns the (reps=1) program in software and averages the
             # decimated traces; without it only a single un-averaged shot is kept.
-            results = program.acquire_decimated(
-                qick_soc, rounds=data["cfg"]["rounds"], progress=False
+            results = program.correct_decimated(
+                program.acquire_decimated(
+                    qick_soc, rounds=data["cfg"]["rounds"], progress=False
+                )
             )
             if results:
                 toti = [[results[0][..., 0].tolist()]]

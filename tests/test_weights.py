@@ -22,7 +22,7 @@ from qibosoq.components.base import (
 from qibosoq.components.pulses import Measurement, Rectangular
 from qibosoq.firmware import Firmware
 from qibosoq.log import define_loggers
-from qibosoq.programs.base import MAX_WEIGHT
+from qibosoq.programs.base import MAX_WEIGHT, WEIGHTED_BUFFER_GAIN
 from qibosoq.programs.pulse_sequence import ExecutePulseSequenceV2
 from qibosoq.programs.sweepers import ExecuteSweepsV2
 
@@ -172,51 +172,111 @@ def test_unweighted_buffer_keeps_long_readouts():
     assert 0 in program.ro_chs
 
 
-def fake_acquire(program, raw):
-    """Replace acquire() with one returning qick's normalized averages."""
+def weighted_buffer(program, ch, samples):
+    """Output of a weighted buffer, per sample, as measured on hardware.
+
+    The buffer reads I and Q swapped (a factor -j) and drops 16 bits of the
+    products of the samples with the int16 weights. qick's default weights
+    are 2**15-2. The samples carry the IQ offset of the readout.
+    """
+    weights = program.ro_chs[ch]["weights"]
+    if weights is None:
+        weights = np.tile([MAX_WEIGHT, 0], (samples.shape[-1], 1))
+    offset = program._ro_offset(ch, program.ro_chs[ch].get("ro_config"))
+    gain = -1j * (weights[:, 0] + 1j * weights[:, 1]) / 2**16
+    return gain * (samples + offset * (1 + 1j))
+
+
+def to_iq(values):
+    return np.stack([values.real, values.imag], axis=-1)
+
+
+def run_weighted(program, samples, average):
+    """Acquire (reps, length) samples on readout 0 of a weighted buffer."""
+    ro = program.ro_chs[0]
+    offset = program._ro_offset(0, ro.get("ro_config"))
+    # accumulated values, (reps, reads, 2)
+    acc = to_iq(weighted_buffer(program, 0, samples).sum(axis=-1))[:, None, :]
 
     def acquire(soc, rounds=1, progress=True):
-        program.acc_buf = [raw]
-        ro = program.ro_chs[0]
-        avg = raw.mean(axis=program.avg_level) / ro["length"]
-        return [avg - program._ro_offset(0, ro.get("ro_config"))]
+        program.acc_buf = [acc]
+        return [acc.mean(axis=program.avg_level) / ro["length"] - offset]
 
     program.acquire = acquire
+    return program.perform_experiment(None, average=average)
 
 
+WEIGHTS = {
+    "default": None,
+    "constant": np.full(4, 0.5),
+    "complex": np.exp(1j * np.linspace(0, np.pi, 4)) * 0.8,
+}
+
+
+@pytest.mark.parametrize("iq_offset", [0, -0.5])
 @pytest.mark.parametrize("average", [True, False])
-@pytest.mark.parametrize("value, correction", [(0.5, -0.25), (1.0, 0.0)])
-def test_offset_with_weights(average, value, correction):
-    """qick removes the offset as if all weights were 1."""
-    soc = weighted_soc(iq_offset=-0.5)
+@pytest.mark.parametrize("weights", WEIGHTS.values(), ids=WEIGHTS.keys())
+def test_weighted_buffer_result(average, weights, iq_offset):
+    """The result is mean(w*x), undoing the gain and the offset of the buffer."""
+    soc = weighted_soc(iq_offset=iq_offset)
     reps = 3
     program = ExecutePulseSequenceV2(
         soc,
         Config(reps=reps),
         [readout(0)],
         [Qubit()],
-        weights={0: np.full(4, value)},
+        weights=None if weights is None else {0: weights},
     )
-    raw = np.arange(reps * 2, dtype=float).reshape(reps, 1, 2)
-    fake_acquire(program, raw)
+    length = program.ro_chs[0]["length"]
+    rng = np.random.default_rng(0)
+    samples = rng.normal(size=(reps, length)) + 1j * rng.normal(size=(reps, length))
+    loaded = program.ro_chs[0]["weights"]
+    w = 1 if loaded is None else (loaded[:, 0] + 1j * loaded[:, 1]) / MAX_WEIGHT
+    expected = (w * samples).mean(axis=-1)
 
-    toti, totq = program.perform_experiment(None, average=average)
+    toti, totq = run_weighted(program, samples, average)
 
-    ro = program.ro_chs[0]
-    plain = raw / ro["length"] - program._ro_offset(0, ro.get("ro_config"))
     if average:
-        plain = plain.mean(axis=0)
-        np.testing.assert_allclose(toti[0], plain[..., 0] + correction)
-        np.testing.assert_allclose(totq[0], plain[..., 1] + correction)
+        np.testing.assert_allclose(toti[0], [expected.mean().real])
+        np.testing.assert_allclose(totq[0], [expected.mean().imag])
     else:
-        np.testing.assert_allclose(toti[0][0], plain[:, 0, 0] + correction)
-        np.testing.assert_allclose(totq[0][0], plain[:, 0, 1] + correction)
+        np.testing.assert_allclose(toti[0][0], expected.real)
+        np.testing.assert_allclose(totq[0][0], expected.imag)
 
 
-def test_offset_without_weights():
-    soc = weighted_soc(iq_offset=-0.5)
+@pytest.mark.parametrize("iq_offset", [0, -0.5])
+@pytest.mark.parametrize("weights", WEIGHTS.values(), ids=WEIGHTS.keys())
+def test_weighted_buffer_decimated(weights, iq_offset):
+    """The decimated trace is w*x, sample by sample."""
+    soc = weighted_soc(iq_offset=iq_offset)
+    program = ExecutePulseSequenceV2(
+        soc,
+        Config(),
+        [readout(0)],
+        [Qubit()],
+        weights=None if weights is None else {0: weights},
+    )
+    length = program.ro_chs[0]["length"]
+    samples = np.exp(1j * np.arange(length)) * np.arange(length)
+    offset = program._ro_offset(0, program.ro_chs[0].get("ro_config"))
+    # qick removes the offset from the decimated trace
+    trace = to_iq(weighted_buffer(program, 0, samples)) - offset
+    loaded = program.ro_chs[0]["weights"]
+    w = 1 if loaded is None else (loaded[:, 0] + 1j * loaded[:, 1]) / MAX_WEIGHT
+
+    (corrected,) = program.correct_decimated([trace])
+
+    np.testing.assert_allclose(corrected, to_iq(w * samples), atol=1e-9)
+
+
+def test_plain_buffer_unchanged():
+    soc = weighted_soc(weighted=(), iq_offset=-0.5)
     program = ExecutePulseSequenceV2(soc, Config(), [readout(0)], [Qubit()])
-    assert program.weights_offset(0) == 0
+    trace = np.arange(8.0).reshape(4, 2)
+
+    (corrected,) = program.correct_decimated([trace])
+
+    np.testing.assert_array_equal(corrected, trace)
 
 
 # server
@@ -300,6 +360,23 @@ def test_execute_program_passes_weights(mocker, opcode, program):
 
     weights = programcls.call_args.kwargs["weights"]
     np.testing.assert_allclose(weights[0], [0.5, 0.5])
+
+
+def test_execute_program_raw_corrected(mocker):
+    """The RAW traces of a weighted buffer come back as w*x."""
+    soc = weighted_soc()
+    trace = np.array([[1.0, 2.0], [3.0, 4.0]])
+    mocker.patch(
+        "qick.asm_v2.AveragerProgramV2.acquire_decimated", return_value=[trace]
+    )
+    data = commands(OperationCode.EXECUTE_PULSE_SEQUENCE_RAW)
+    del data["weights"]
+
+    result = server.execute_program(data, soc, Firmware.from_soccfg(soc))
+
+    expected = (trace @ np.array([1, 1j])) / WEIGHTED_BUFFER_GAIN
+    np.testing.assert_allclose(result["i"], [[expected.real]])
+    np.testing.assert_allclose(result["q"], [[expected.imag]])
 
 
 def test_execute_program_weights_v1():
