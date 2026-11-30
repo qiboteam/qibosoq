@@ -3,7 +3,7 @@
 import logging
 from abc import abstractmethod
 from dataclasses import asdict
-from typing import Dict, List, Set, Tuple, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 from qick import QickProgram, QickSoc
@@ -25,6 +25,9 @@ from qibosoq.components.pulses import (
 from qibosoq.firmware import Firmware
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
+
+MAX_WEIGHT = 2**15 - 2
+"""Largest weight of a weighted buffer, which qick uses as weight 1."""
 
 
 def check_not_mux(firmware: Firmware, pulse: Pulse):
@@ -467,11 +470,14 @@ class BaseProgramV2(AveragerProgramV2):
         qpcfg: Config,
         sequence: List[Element],
         qubits: List[Qubit],
+        *,
+        weights: Optional[Dict[int, np.ndarray]] = None,
         **kwargs,
     ):
         """Set up qibosoq for tProc v2.
 
         Extracts channel mappings and configurations.
+        ``weights`` maps an ADC to the complex weights of its weighted buffer.
         """
         self.soc = soc
         self.soccfg = soc  # this is used by qick
@@ -480,6 +486,7 @@ class BaseProgramV2(AveragerProgramV2):
         self.pulse_sequence = [elem for elem in sequence if isinstance(elem, Pulse)]
         self.element_index = {id(elem): idx for idx, elem in enumerate(sequence)}
         self.qubits = qubits
+        self.weights = weights or {}
         # ro_time_of_flight is given in tProc ticks, v2 schedules in us
         self.ro_time_of_flight = soc.cycles2us(qpcfg.ro_time_of_flight)
         self.rounds = qpcfg.rounds
@@ -670,10 +677,15 @@ class BaseProgramV2(AveragerProgramV2):
                     length=readout.duration,
                     freq=readout.frequency,
                     gen_ch=ro_gen_ch,
+                    weights=self.readout_weights(adc_ch, readout.duration),
                 )
             else:
                 # frequency and generator are set by the readout config
-                self.declare_readout(ch=adc_ch, length=readout.duration)
+                self.declare_readout(
+                    ch=adc_ch,
+                    length=readout.duration,
+                    weights=self.readout_weights(adc_ch, readout.duration),
+                )
 
             if static:
                 continue
@@ -704,6 +716,61 @@ class BaseProgramV2(AveragerProgramV2):
             if last_config.get(adc_ch) != configs[key]:
                 self.readout_config_changes.add(idx)
             last_config[adc_ch] = configs[key]
+
+        for adc_ch in self.weights:
+            if adc_ch not in self.ro_chs:
+                raise ValueError(
+                    f"Weights were sent, but there is no readout on ADC {adc_ch}."
+                )
+
+    def readout_weights(self, adc_ch: int, duration: float) -> Optional[np.ndarray]:
+        """Return the int16 (I, Q) weights to declare with a readout.
+
+        The weights are resampled to the readout length. A weighted buffer
+        holds at most ``wgt_maxlen`` weights: the samples after them would
+        use stale weights, so longer readouts are rejected. Without weights,
+        qick loads weights equal to 1.
+        """
+        weights = self.weights.get(adc_ch)
+        readout = self.firmware.readouts[adc_ch]
+        if not readout.has_weights:
+            if weights is not None:
+                raise ValueError(
+                    f"Readout {adc_ch} has no weighted buffer, it cannot take weights."
+                )
+            return None
+
+        length = self.us2cycles(ro_ch=adc_ch, us=duration)
+        if length > readout.wgt_maxlen:
+            raise ValueError(
+                f"Readout {adc_ch} lasts {length} samples, but its weighted buffer "
+                f"holds at most {readout.wgt_maxlen} weights."
+            )
+        if weights is None:
+            return None
+        if max(np.abs(weights.real).max(), np.abs(weights.imag).max()) > 1:
+            raise ValueError(
+                f"The I and Q weights of readout {adc_ch} must be between -1 and 1."
+            )
+        i_vals = resample_envelope(weights.real, length)
+        q_vals = resample_envelope(weights.imag, length)
+        return np.round(np.stack([i_vals, q_vals], axis=-1) * MAX_WEIGHT).astype(
+            np.int16
+        )
+
+    def weights_offset(self, ch: int) -> complex:
+        """Return the offset correction of a readout with weights.
+
+        qick subtracts the IQ offset of the readout as if all weights were 1,
+        while weights ``w`` turn it into ``offset * mean(w)``.
+        """
+        weights = self.ro_chs[ch].get("weights")
+        if weights is None:
+            return 0
+        # TODO: assumes the buffer computes w * x, to be verified on hardware
+        mean = complex(weights[:, 0].mean(), weights[:, 1].mean()) / MAX_WEIGHT
+        offset = self._ro_offset(ch, self.ro_chs[ch].get("ro_config")) * (1 + 1j)
+        return offset * (1 - mean)
 
     def execute_readout(self, readout: Element):
         """Schedule a v2 readout, with or without a DAC pulse.
@@ -973,8 +1040,12 @@ class BaseProgramV2(AveragerProgramV2):
 
         # buf: list of arrays (one per readout channel).
         # Each array has shape (...sweep_dims..., 2) where [..., 0]=I, [..., 1]=Q.
-        toti = [np.array(ch)[..., 0].tolist() for ch in buf]
-        totq = [np.array(ch)[..., 1].tolist() for ch in buf]
+        toti, totq = [], []
+        for data, ch in zip(buf, self.ro_chs):
+            correction = self.weights_offset(ch)
+            data = np.array(data) + np.array([correction.real, correction.imag])
+            toti.append(data[..., 0].tolist())
+            totq.append(data[..., 1].tolist())
         return toti, totq
 
     def collect_shots(self) -> Tuple[list, list]:
@@ -988,6 +1059,8 @@ class BaseProgramV2(AveragerProgramV2):
             shots = np.moveaxis(raw.astype(float), self.avg_level, -3)
             if not ro["edge_counting"]:
                 shots = shots / ro["length"] - self._ro_offset(ch, ro.get("ro_config"))
+                correction = self.weights_offset(ch)
+                shots = shots + np.array([correction.real, correction.imag])
             # -> (2, reads, *sweeps, reps)
             shots = np.moveaxis(shots, [-1, -2], [0, 1])
             if shots.ndim > 4:

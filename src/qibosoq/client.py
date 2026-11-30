@@ -6,6 +6,7 @@ import socket
 from dataclasses import asdict
 from typing import List, Tuple
 
+import numpy as np
 from qick import QickConfig
 
 from qibosoq.components.base import OperationCode, Parameter
@@ -92,6 +93,12 @@ def convert_commands(obj_dictionary: dict) -> dict:
             sweep.serialized for sweep in obj_dictionary["sweepers"]
         ]
         check_valid_swept_seq(obj_dictionary["sweepers"], obj_dictionary["sequence"])
+    if "weights" in obj_dictionary:
+        # {adc: complex weights of its weighted buffer}, each I and Q in [-1, 1]
+        dict_dictionary["weights"] = {
+            adc: {"i": np.real(values).tolist(), "q": np.imag(values).tolist()}
+            for adc, values in obj_dictionary["weights"].items()
+        }
 
     return dict_dictionary
 

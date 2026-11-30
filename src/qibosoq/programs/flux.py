@@ -1,7 +1,7 @@
 """Flux program used by qibosoq to execute sequences and sweeps."""
 
 import logging
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from qick import QickSoc
@@ -222,10 +222,16 @@ class FluxProgramV2(BaseProgramV2):
     """Abstract class for flux-tunable qubits programs."""
 
     def __init__(
-        self, soc: QickSoc, qpcfg: Config, sequence: List[Element], qubits: List[Qubit]
+        self,
+        soc: QickSoc,
+        qpcfg: Config,
+        sequence: List[Element],
+        qubits: List[Qubit],
+        *,
+        weights: Optional[Dict[int, np.ndarray]] = None,
     ):
         """Call super().__init__."""
-        super().__init__(soc, qpcfg, sequence, qubits)
+        super().__init__(soc, qpcfg, sequence, qubits, weights=weights)
 
     def _flux_qubits(self):
         """Yield ``(qi, qubit, flux_ch)`` for qubits that need a bias pulse.

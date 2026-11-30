@@ -51,6 +51,26 @@ def load_sweeps(list_sweepers: List[Dict]) -> List[Sweeper]:
     return sweepers
 
 
+def load_weights(data: dict) -> Dict[int, np.ndarray]:
+    """Convert the weights payload to {adc: complex weights}.
+
+    The payload maps each ADC to the I and Q lists of its weights.
+    """
+    weights = {}
+    for adc, values in data.get("weights", {}).items():
+        if not isinstance(values, dict) or set(values) != {"i", "q"}:
+            raise ValueError(f"The weights of ADC {adc} need an 'i' and a 'q' list.")
+        i_vals = np.asarray(values["i"], dtype=float)
+        q_vals = np.asarray(values["q"], dtype=float)
+        if i_vals.ndim != 1 or i_vals.shape != q_vals.shape or len(i_vals) == 0:
+            raise ValueError(
+                f"The weights of ADC {adc} need non-empty 'i' and 'q' lists "
+                "of the same length."
+            )
+        weights[int(adc)] = i_vals + 1j * q_vals
+    return weights
+
+
 def validate_sweeps_payload(data: dict) -> List[Dict]:
     """Validate and return sweeper payload for EXECUTE_SWEEPS."""
     if "sweepers" not in data:
@@ -108,6 +128,7 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
     if opcode is OperationCode.GET_FIRMWARE_CONFIG:
         return qick_soc.get_cfg()
     args = []
+    weights = load_weights(data)
 
     # soft_avgs is the deprecated name of rounds, still sent by older clients
     soft_avgs = data["cfg"].pop("soft_avgs", 1)
@@ -115,6 +136,8 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
         data["cfg"]["rounds"] = soft_avgs
 
     if firmware.tproc_version == 1:
+        if weights:
+            raise NotImplementedError("Weighted readouts need a tProc v2 firmware.")
         if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE:
             programcls = ExecutePulseSequence
         elif opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
@@ -195,6 +218,7 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
             load_elements(data["sequence"]),
             [Qubit(**qubit) for qubit in data["qubits"]],
             *args,
+            weights=weights,
         )
 
         asm_prog = program.asm()
