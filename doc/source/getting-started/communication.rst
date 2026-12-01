@@ -210,6 +210,10 @@ All the readouts of an ADC share the same weights, since a program declares each
 On a weighted buffer, a readout cannot be longer than ``wgt_maxlen`` samples, even without weights, since the remaining samples would be weighted by stale values.
 Without weights, all the weights are 1 and the results are the same as with a standard buffer.
 
+A weighted buffer returns the average of ``w * x`` over the readout, with ``x`` the samples and ``w`` the complex weights (not their conjugate).
+Raw acquisitions return ``w * x`` sample by sample.
+The buffer itself scales its results by ``-j/2``. The server undoes this, together with the readout offset, so the results do not depend on it.
+
 
 average
 -------
