@@ -1,6 +1,7 @@
 """Weighted readout buffers (tProc v2)."""
 
 import json
+import logging
 import pathlib
 
 import numpy as np
@@ -28,7 +29,10 @@ from qibosoq.programs.sweepers import ExecuteSweepsV2
 
 qibosoq.configuration.MAIN_LOGGER_FILE = "/tmp/test_log_rfsoc.log"
 qibosoq.configuration.PROGRAM_LOGGER_FILE = "/tmp/test_log2_rfsoc.log"
-define_loggers()
+# a second handler on the same file (test_server.py adds one too) would keep it
+# open during the rollover in execute_program, which fails on Windows
+if not logging.getLogger(qibosoq.configuration.PROGRAM_LOGGER_NAME).handlers:
+    define_loggers()
 
 CONFIGS = pathlib.Path(__file__).parent
 WGT_MAXLEN = 64
