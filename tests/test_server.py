@@ -1,4 +1,5 @@
 import importlib
+import json
 import pathlib
 import sys
 import types
@@ -12,6 +13,7 @@ import qibosoq
 import qibosoq.server as server
 from qibosoq.components.base import OperationCode, Parameter
 from qibosoq.components.pulses import Measurement, Rectangular
+from qibosoq.firmware import Firmware
 from qibosoq.log import define_loggers
 from qibosoq.server import execute_program, load_elements
 
@@ -23,7 +25,6 @@ define_loggers()
 
 @pytest.fixture
 def soc():
-    qibosoq.configuration.IS_MULTIPLEXED = False
     file = "qick_config_standard.json"
     soc = qick.QickConfig(str(pathlib.Path(__file__).parent / file))
 
@@ -36,7 +37,6 @@ def soc():
 
 @pytest.fixture
 def soc_v2():
-    qibosoq.configuration.IS_MULTIPLEXED = False
     file = "qick_config_v2_standard.json"
     soc = qick.QickConfig(str(pathlib.Path(__file__).parent / file))
 
@@ -118,7 +118,6 @@ def test_load_elements():
 
 
 def test_execute_program(mocker, soc):
-    server.TPROC_VERSION = 1
     res_array = np.array([[0, 0, 0], [1, 1, 1]])
     res = res_array, res_array
 
@@ -165,14 +164,14 @@ def test_execute_program(mocker, soc):
     mocker.patch(
         "qibosoq.programs.base.BaseProgram.perform_experiment", return_value=res
     )
-    execute_program(commands, soc)
+    execute_program(commands, soc, Firmware.from_soccfg(soc))
 
     commands["operation_code"] = 2
     mocker.patch(
         "qick.averager_program.AveragerProgram.acquire_decimated",
         return_value=res,
     )
-    execute_program(commands, soc)
+    execute_program(commands, soc, Firmware.from_soccfg(soc))
 
     commands["sweepers"] = [
         {
@@ -184,15 +183,27 @@ def test_execute_program(mocker, soc):
         },
     ]
     commands["operation_code"] = 3
-    execute_program(commands, soc)
+    execute_program(commands, soc, Firmware.from_soccfg(soc))
 
     soc["tprocs"][0]["pmem_size"] = 10
     with pytest.raises(RuntimeError):
-        execute_program(commands, soc)
+        execute_program(commands, soc, Firmware.from_soccfg(soc))
+
+
+@pytest.mark.parametrize("tproc_version", [1, 2])
+def test_execute_program_get_firmware_config(soc, soc_v2, tproc_version):
+    board = soc if tproc_version == 1 else soc_v2
+    # the request carries no cfg, sequence or qubits
+    commands = {"operation_code": OperationCode.GET_FIRMWARE_CONFIG}
+
+    result = execute_program(commands, board, Firmware.from_soccfg(board))
+
+    assert result == board.get_cfg()
+    # the handler sends the result as JSON
+    assert json.loads(json.dumps(result)) == board.get_cfg()
 
 
 def test_execute_program_v2(mocker, soc_v2):
-    server.TPROC_VERSION = 2
     res_array = np.array([[0, 0, 0], [1, 1, 1]])
     res = res_array.tolist(), res_array.tolist()
 
@@ -239,14 +250,14 @@ def test_execute_program_v2(mocker, soc_v2):
     mocker.patch(
         "qibosoq.programs.base.BaseProgramV2.perform_experiment", return_value=res
     )
-    execute_program(commands, soc_v2)
+    execute_program(commands, soc_v2, Firmware.from_soccfg(soc_v2))
 
     commands["operation_code"] = 2
     mocker.patch(
         "qick.asm_v2.AveragerProgramV2.acquire_decimated",
         return_value=[np.array([[1, 2], [3, 4]])],
     )
-    execute_program(commands, soc_v2)
+    execute_program(commands, soc_v2, Firmware.from_soccfg(soc_v2))
 
     commands["sweepers"] = [
         {
@@ -258,7 +269,7 @@ def test_execute_program_v2(mocker, soc_v2):
         },
     ]
     commands["operation_code"] = 3
-    execute_program(commands, soc_v2)
+    execute_program(commands, soc_v2, Firmware.from_soccfg(soc_v2))
 
 
 @pytest.mark.parametrize(
@@ -307,7 +318,7 @@ def test_execute_program_v2(mocker, soc_v2):
 )
 @pytest.mark.parametrize("tproc_version", [1, 2])
 def test_execute_program_sweep_payload_validation(sweepers, message, tproc_version):
-    server.TPROC_VERSION = tproc_version
+    firmware = Firmware(tproc_version=tproc_version, gens=(), readouts=())
     cfg = (
         {
             "relaxation_time": 100,
@@ -350,7 +361,7 @@ def test_execute_program_sweep_payload_validation(sweepers, message, tproc_versi
         commands["sweepers"] = sweepers
 
     with pytest.raises(ValueError, match=message):
-        execute_program(commands, None)
+        execute_program(commands, None, firmware)
 
 
 @pytest.mark.parametrize("tproc_version", [1, 2])
@@ -361,7 +372,6 @@ def test_execute_program_sweep_payload_validation(sweepers, message, tproc_versi
 def test_execute_program_soft_avgs_is_rounds(
     mocker, soc, soc_v2, tproc_version, cfg, rounds
 ):
-    server.TPROC_VERSION = tproc_version
     base = "BaseProgram" if tproc_version == 1 else "BaseProgramV2"
     perform = mocker.patch(
         f"qibosoq.programs.base.{base}.perform_experiment", return_value=([], [])
@@ -386,7 +396,8 @@ def test_execute_program_soft_avgs_is_rounds(
         ],
         "qubits": [{"bias": 0.0, "dac": None}],
     }
-    execute_program(commands, soc if tproc_version == 1 else soc_v2)
+    board = soc if tproc_version == 1 else soc_v2
+    execute_program(commands, board, Firmware.from_soccfg(board))
     assert configs.call_args.kwargs["rounds"] == rounds
     perform.assert_called_once()
 
@@ -427,7 +438,7 @@ def test_fix_mux4_generators(mocker, monkeypatch):
 def test_serve_fixes_mux4_before_qicksoc(mocker):
     calls = []
     mocker.patch.object(server, "fix_mux4_generators", lambda: calls.append("fix"))
-    soc = mocker.Mock(ip_dict={})
+    soc = {"tprocs": [], "gens": [], "readouts": []}
     mocker.patch.object(
         server, "QickSoc", side_effect=lambda **_: calls.append("soc") or soc
     )
@@ -435,3 +446,41 @@ def test_serve_fixes_mux4_before_qicksoc(mocker):
     with pytest.raises(RuntimeError, match="No tProcessor"):
         server.serve("localhost", 0)
     assert calls == ["fix", "soc"]
+
+
+@pytest.mark.parametrize(
+    "file, tproc_version",
+    [("qick_config_standard.json", 1), ("qick_config_v2_standard.json", 2)],
+)
+def test_serve_detects_firmware(mocker, file, tproc_version):
+    """The firmware is detected once, from the loaded qick config."""
+    soc = qick.QickConfig(str(pathlib.Path(__file__).parent / file))
+    mocker.patch.object(server, "fix_mux4_generators")
+    mocker.patch.object(server, "QickSoc", return_value=soc)
+    tcp = mocker.patch.object(server, "TCPServer")
+    handle = tcp.return_value.__enter__.return_value
+    info = mocker.patch.object(server.logger, "info")
+    # the v2 test configs are dumped by an older qick, which cannot print them
+    mocker.patch("builtins.print")
+
+    server.serve("localhost", 0)
+
+    assert handle.firmware == Firmware.from_soccfg(soc)
+    assert handle.firmware.tproc_version == tproc_version
+    handle.serve_forever.assert_called_once()
+    logged = [call.args[0] % call.args[1:] for call in info.call_args_list]
+    assert f"tProc v{tproc_version}" in logged
+    assert "gen 0: axis_signal_gen_v6" in logged
+
+
+def test_handler_passes_firmware(mocker, soc):
+    """The connection handler runs programs with the detected firmware."""
+    execute = mocker.patch.object(server, "execute_program", return_value={})
+    handler = server.ConnectionHandler.__new__(server.ConnectionHandler)
+    handler.server = mocker.Mock(qick_soc=soc, firmware=Firmware.from_soccfg(soc))
+    handler.request = mocker.Mock()
+    mocker.patch.object(handler, "receive_command", return_value={"x": 1})
+
+    handler.handle()
+
+    execute.assert_called_once_with({"x": 1}, soc, handler.server.firmware)

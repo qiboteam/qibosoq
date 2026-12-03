@@ -1,0 +1,105 @@
+import json
+import pathlib
+
+import pytest
+import qick
+
+from qibosoq.firmware import Firmware, GeneratorInfo, ReadoutInfo
+
+CONFIGS = pathlib.Path(__file__).parent
+
+
+def load_cfg(file):
+    return json.loads((CONFIGS / file).read_text())
+
+
+@pytest.mark.parametrize(
+    "file, version",
+    [
+        ("qick_config_standard.json", 1),
+        ("qick_config_multiplexed.json", 1),
+        ("qick_config_v2_standard.json", 2),
+        ("qick_config_v2_multiplexed.json", 2),
+        ("qick_config_v2_dynamic.json", 2),
+    ],
+)
+def test_tproc_version(file, version):
+    assert Firmware.from_soccfg(load_cfg(file)).tproc_version == version
+
+
+def test_from_qickconfig():
+    soccfg = qick.QickConfig(str(CONFIGS / "qick_config_v2_standard.json"))
+    assert Firmware.from_soccfg(soccfg) == Firmware.from_soccfg(soccfg.get_cfg())
+
+
+@pytest.mark.parametrize("tprocs", [[], [{"type": "unknown_tproc"}]])
+def test_unknown_tproc(tprocs):
+    cfg = load_cfg("qick_config_v2_standard.json")
+    cfg["tprocs"] = tprocs
+    with pytest.raises(RuntimeError, match="No tProcessor"):
+        Firmware.from_soccfg(cfg)
+
+
+def test_generators():
+    firmware = Firmware.from_soccfg(load_cfg("qick_config_v2_multiplexed.json"))
+
+    assert len(firmware.gens) == 7
+    assert firmware.gens[0] == GeneratorInfo(
+        type="axis_signal_gen_v6", is_mux=False, n_tones=1, has_mixer=False
+    )
+    assert firmware.gens[6] == GeneratorInfo(
+        type="axis_sg_mux4_v2", is_mux=True, n_tones=4, has_mixer=True
+    )
+    assert firmware.has_mux_gens
+
+
+def test_no_mux_generators():
+    firmware = Firmware.from_soccfg(load_cfg("qick_config_v2_standard.json"))
+    assert not any(gen.is_mux for gen in firmware.gens)
+    assert not firmware.has_mux_gens
+
+
+@pytest.mark.parametrize(
+    "file, ro_type, tproc_controlled",
+    [
+        ("qick_config_v2_standard.json", "axis_readout_v2", False),
+        ("qick_config_v2_multiplexed.json", "axis_pfb_readout_v2", False),
+        ("qick_config_v2_dynamic.json", "axis_dyn_readout_v1", True),
+    ],
+)
+def test_readouts(file, ro_type, tproc_controlled):
+    firmware = Firmware.from_soccfg(load_cfg(file))
+    for readout in firmware.readouts:
+        assert readout == ReadoutInfo(
+            ro_type=ro_type,
+            avgbuf_type="axis_avg_buffer",
+            tproc_controlled=tproc_controlled,
+            has_weights=False,
+            wgt_maxlen=0,
+        )
+
+
+def test_weighted_readout():
+    cfg = load_cfg("qick_config_v2_dynamic.json")
+    cfg["readouts"][1].update(has_weights=True, wgt_maxlen=1024)
+
+    firmware = Firmware.from_soccfg(cfg)
+
+    assert not firmware.readouts[0].has_weights
+    assert firmware.readouts[1].has_weights
+    assert firmware.readouts[1].wgt_maxlen == 1024
+
+
+def test_describe():
+    cfg = load_cfg("qick_config_v2_multiplexed.json")
+    cfg["readouts"][1].update(has_weights=True, wgt_maxlen=1024)
+    lines = Firmware.from_soccfg(cfg).describe()
+
+    assert lines[0] == "tProc v2"
+    assert "gen 6: axis_sg_mux4_v2 (multiplexed, 4 tones)" in lines
+    assert "gen 0: axis_signal_gen_v6" in lines
+    assert "readout 0: axis_pfb_readout_v2, axis_avg_buffer (static)" in lines
+    assert (
+        "readout 1: axis_pfb_readout_v2, axis_avg_buffer (static, weighted, 1024 weights)"
+        in lines
+    )

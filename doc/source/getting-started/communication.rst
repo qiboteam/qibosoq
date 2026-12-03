@@ -47,18 +47,34 @@ If the operation code is ``OperationCode.EXECUTE_SWEEPS = 3`` then also another 
         "sweepers": list
     }
 
+The operation codes that execute a program also accept optional weights, for the readouts with a weighted buffer (tProc v2 only):
+
+.. code-block::
+
+    commands = {
+        ...
+        "weights": dict
+    }
+
+If the operation code is ``OperationCode.GET_FIRMWARE_CONFIG = 4``, the dictionary needs only the operation code:
+
+.. code-block::
+
+    commands = {"operation_code": 4}
+
 Let's now analyze element by element every key and value contained in the dictionary.
 
 
 operation_code
 --------------
 
-The operation code can be an int from 1 to 3, but it is better to initially have it as a :class:`qibosoq.components.base.OperationCode` instance.
-Therefore, it can assume three different values:
+The operation code can be an int from 1 to 4, but it is better to initially have it as a :class:`qibosoq.components.base.OperationCode` instance.
+Therefore, it can assume four different values:
 
 #. EXECUTE_PULSE_SEQUENCE: to execute an arbitrary pulse sequence (with a ``AveragerQickProgram``) and a standard integrated acquisition
 #. EXECUTE_PULSE_SEQUENCE_RAW: to execute an arbitrary pulse sequence, but with a non integrated acquistion
 #. EXECUTE_SWEEPS: to execute experiments that involve sweepers, fast scan of pulse parameters, with a ``NDAveragerQickProgram``
+#. GET_FIRMWARE_CONFIG: to read the configuration of the firmware loaded on the board, without executing any program
 
 .. code-block:: python
 
@@ -163,6 +179,42 @@ For each sweeper dictionary:
 If these constraints are not respected, ``EXECUTE_SWEEPS`` requests are rejected with a clear error message.
 
 
+weights
+-------
+
+This optional key gives the weights of the readouts with a weighted buffer, which weights each sample before averaging them.
+It maps each ADC to the I and Q lists of its weights:
+
+.. code-block:: python
+
+    commands = {
+        ...
+        "weights": {
+            0: {"i": [0.1, 0.5, 1.0, ...], "q": [0.0, 0.2, 0.0, ...]},
+        },
+    }
+
+JSON turns the ADC keys into strings, and the server converts them back to integers.
+With :func:`qibosoq.client.convert_commands`, the weights can be given as a complex array for each ADC.
+
+For each ADC:
+
+* ``i`` and ``q`` must be non-empty lists of the same length, with values between -1 and 1. A weight of 1 leaves the sample as it is.
+* the readout must have a weighted buffer. :func:`qibosoq.client.get_firmware_config` tells which readouts have one (``has_weights``) and how many weights they hold (``wgt_maxlen``).
+* the sequence must have a readout on that ADC.
+
+The weights are resampled to the length of the readout, in samples of the readout output (``f_output``).
+A weights array taken from a raw acquisition of the same readout is therefore used as it is.
+All the readouts of an ADC share the same weights, since a program declares each ADC once.
+
+On a weighted buffer, a readout cannot be longer than ``wgt_maxlen`` samples, even without weights, since the remaining samples would be weighted by stale values.
+Without weights, all the weights are 1 and the results are the same as with a standard buffer.
+
+A weighted buffer returns the average of ``w * x`` over the readout, with ``x`` the samples and ``w`` the complex weights (not their conjugate).
+Raw acquisitions return ``w * x`` sample by sample.
+The buffer itself scales its results by ``-j/2``. The server undoes this, together with the readout offset, so the results do not depend on it.
+
+
 average
 -------
 
@@ -181,7 +233,7 @@ Sending results
 """""""""""""""
 
 For every possible ``operation_code``, ``qibosoq`` has to return some values.
-These are returned in a json-serialized dictionary:
+For the operation codes that execute a program, these are returned in a json-serialized dictionary:
 
 .. code-block:: python
 
@@ -198,6 +250,10 @@ The shape of "i" ("q") is
 * for operation_code ``EXECUTE_SWEEPS``
     * if ``average`` is false: (adc_channels, number_of_readouts, number_of_points, number_of_shots)
     * if ``average`` is true: (adc_channels, number_of_readouts, number_of_points)
+
+For operation_code ``GET_FIRMWARE_CONFIG``, the server returns instead the configuration dictionary of the board, as given by ``QickSoc.get_cfg()``.
+It describes the tProcessor, the generators, the readouts and their buffers (for example, whether a buffer is weighted).
+The client can rebuild the ``qick.QickConfig`` object from it, which is what :func:`qibosoq.client.get_firmware_config` does.
 
 Note that the server can also send a different thing: errors.
 When the server encounters an error, in the communication protocol, in the json de-serialization or during the execution, it does not crash but raises an error that get's logged in the server and sent through the open socket so that also the client can see it.

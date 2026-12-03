@@ -14,12 +14,12 @@ from qick import QickSoc
 import qibosoq.configuration as cfg
 from qibosoq.components.base import Config, OperationCode, Parameter, Qubit, Sweeper
 from qibosoq.components.pulses import Element, Measurement, Shape
+from qibosoq.firmware import Firmware
 from qibosoq.programs.pulse_sequence import ExecutePulseSequence, ExecutePulseSequenceV2
 from qibosoq.programs.sweepers import ExecuteSweeps, ExecuteSweepsV2
 
 logger = logging.getLogger(cfg.MAIN_LOGGER_NAME)
 qick_logger = logging.getLogger(cfg.PROGRAM_LOGGER_NAME)
-TPROC_VERSION = 0  # set 0 first, to ensure that version is set in serve()
 MUX4_PHASE_BITS = 32
 
 
@@ -49,6 +49,26 @@ def load_sweeps(list_sweepers: List[Dict]) -> List[Sweeper]:
         )
         sweepers.append(converted_sweep)
     return sweepers
+
+
+def load_weights(data: dict) -> Dict[int, np.ndarray]:
+    """Convert the weights payload to {adc: complex weights}.
+
+    The payload maps each ADC to the I and Q lists of its weights.
+    """
+    weights = {}
+    for adc, values in data.get("weights", {}).items():
+        if not isinstance(values, dict) or set(values) != {"i", "q"}:
+            raise ValueError(f"The weights of ADC {adc} need an 'i' and a 'q' list.")
+        i_vals = np.asarray(values["i"], dtype=float)
+        q_vals = np.asarray(values["q"], dtype=float)
+        if i_vals.ndim != 1 or i_vals.shape != q_vals.shape or len(i_vals) == 0:
+            raise ValueError(
+                f"The weights of ADC {adc} need non-empty 'i' and 'q' lists "
+                "of the same length."
+            )
+        weights[int(adc)] = i_vals + 1j * q_vals
+    return weights
 
 
 def validate_sweeps_payload(data: dict) -> List[Dict]:
@@ -96,22 +116,28 @@ def validate_sweeps_payload(data: dict) -> List[Dict]:
     return sweepers
 
 
-def execute_program(data: dict, qick_soc: QickSoc) -> dict:
+def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
     """Create and execute qick programs.
+
+    The programs are chosen by the tProc version of the loaded ``firmware``.
 
     Returns:
         (dict): dictionary with two keys (i, q) to lists of values
     """
     opcode = OperationCode(data["operation_code"])
+    if opcode is OperationCode.GET_FIRMWARE_CONFIG:
+        return qick_soc.get_cfg()
     args = []
+    weights = load_weights(data)
 
     # soft_avgs is the deprecated name of rounds, still sent by older clients
     soft_avgs = data["cfg"].pop("soft_avgs", 1)
     if data["cfg"].get("rounds", 1) == 1:
         data["cfg"]["rounds"] = soft_avgs
 
-    # 1. Program Instantiation based on TPROC_VERSION
-    if TPROC_VERSION == 1:
+    if firmware.tproc_version == 1:
+        if weights:
+            raise NotImplementedError("Weighted readouts need a tProc v2 firmware.")
         if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE:
             programcls = ExecutePulseSequence
         elif opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
@@ -170,7 +196,7 @@ def execute_program(data: dict, qick_soc: QickSoc) -> dict:
                 average=data["cfg"]["average"],
             )
 
-    elif TPROC_VERSION == 2:
+    elif firmware.tproc_version == 2:
         if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE:
             programcls = ExecutePulseSequenceV2
         elif opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
@@ -192,6 +218,7 @@ def execute_program(data: dict, qick_soc: QickSoc) -> dict:
             load_elements(data["sequence"]),
             [Qubit(**qubit) for qubit in data["qubits"]],
             *args,
+            weights=weights,
         )
 
         asm_prog = program.asm()
@@ -201,8 +228,10 @@ def execute_program(data: dict, qick_soc: QickSoc) -> dict:
         if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
             # rounds reruns the (reps=1) program in software and averages the
             # decimated traces; without it only a single un-averaged shot is kept.
-            results = program.acquire_decimated(
-                qick_soc, rounds=data["cfg"]["rounds"], progress=False
+            results = program.correct_decimated(
+                program.acquire_decimated(
+                    qick_soc, rounds=data["cfg"]["rounds"], progress=False
+                )
             )
             if results:
                 toti = [[results[0][..., 0].tolist()]]
@@ -216,7 +245,7 @@ def execute_program(data: dict, qick_soc: QickSoc) -> dict:
                 qick_soc, average=data["cfg"].get("average", True)
             )
     else:
-        raise RuntimeError(f"Unknown TPROC_VERSION {TPROC_VERSION}")
+        raise RuntimeError(f"Unknown tProc version {firmware.tproc_version}")
 
     return {"i": toti, "q": totq}
 
@@ -250,7 +279,7 @@ class ConnectionHandler(BaseRequestHandler):
 
         try:
             data = self.receive_command()
-            results = execute_program(data, self.server.qick_soc)
+            results = execute_program(data, self.server.qick_soc, self.server.firmware)
         except Exception:  # pylint: disable=W0612,W0718
             logger.exception("")
             logger.error("Faling command: %s", data)
@@ -277,35 +306,24 @@ def fix_mux4_generators():
             driver.B_PHASE = MUX4_PHASE_BITS
 
 
-def log_initial_info():
-    """Log info regarding the loaded configuration."""
+def log_initial_info(firmware: Firmware):
+    """Log info regarding the loaded firmware."""
     logger.info("Server listening, PID %d", os.getpid())
-    if TPROC_VERSION == 2:
-        # tProc v2 programs detect the multiplexed generators themselves
-        mux_str = "tProc v2"
-    else:
-        mux_str = "Multiplexed" if cfg.IS_MULTIPLEXED else "Not multiplexed"
-    logger.info("%s firmware loaded from %s", mux_str, cfg.QICKSOC_LOCATION)
+    logger.info("Firmware loaded from %s", cfg.QICKSOC_LOCATION)
+    for line in firmware.describe():
+        logger.info("%s", line)
 
 
 def serve(host, port):
     """Open the TCPServer and wait forever for connections."""
     # initialize QickSoc object (firmware and clocks)
     TCPServer.allow_reuse_address = True
-    global TPROC_VERSION  # to access global variable
     with TCPServer((host, port), ConnectionHandler) as server:
         fix_mux4_generators()
         server.qick_soc = QickSoc(
             bitfile=cfg.QICKSOC_LOCATION, external_clk=cfg.EXT_CLK
         )
-        # Using this to detect which TPROC_VERISON is loaded in bitstream
-        if "axis_tproc64x32_x8_0" in server.qick_soc.ip_dict:
-            TPROC_VERSION = 1
-        elif "qick_processor_0" in server.qick_soc.ip_dict:
-            TPROC_VERSION = 2
-        else:
-            raise RuntimeError("No tProcessor found")
-        print(f"Set TPROC_VERSION = {TPROC_VERSION}")
+        server.firmware = Firmware.from_soccfg(server.qick_soc)
         print(server.qick_soc)
-        log_initial_info()
+        log_initial_info(server.firmware)
         server.serve_forever()

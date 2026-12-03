@@ -49,6 +49,24 @@ A standard program will be executed with something like:
 
     i_values, q_values = execute(server_commands, HOST, PORT)
 
+Reading the firmware configuration
+""""""""""""""""""""""""""""""""""
+
+Before sending any program, a client can ask the server which firmware is loaded on the board.
+The :func:`qibosoq.client.get_firmware_config` function returns a ``qick.QickConfig`` object, which lists the tProcessor, the generators and the readouts of the board:
+
+.. code-block:: python
+
+    from qibosoq.client import get_firmware_config
+
+    soccfg = get_firmware_config(HOST, PORT)
+
+    print(soccfg)  # human-readable description of the firmware
+    for ch, readout in enumerate(soccfg["readouts"]):
+        print(ch, readout["ro_type"], readout["has_weights"])
+
+``qick`` warns if the ``qick`` versions of the client and of the board are different.
+
 Execution of a sequence of pulses
 """""""""""""""""""""""""""""""""
 
@@ -289,6 +307,38 @@ A sweeper is a fast scan on a pulse parameter, executed on the FPGA logic to max
 
     [[1, 2, 3]] + 1j * [[6, 7, 8]]
 
+
+Weighted readouts
+"""""""""""""""""
+
+On a firmware with weighted buffers (tProc v2), each readout sample can be weighted before the average, for example with an optimal integration kernel.
+The weights are given for each ADC, as complex values with I and Q between -1 and 1, in the ``weights`` key of the commands:
+
+.. code-block:: python
+
+    import numpy as np
+
+    from qibosoq.client import execute, get_firmware_config
+
+    soccfg = get_firmware_config(HOST, PORT)
+    readout = soccfg["readouts"][0]
+    assert readout["has_weights"]
+
+    # weights for a readout of 1 us, at most readout["wgt_maxlen"] samples
+    n_samples = int(1 * readout["f_output"])
+    kernel = np.exp(-np.linspace(0, 3, n_samples)) * np.exp(1j * np.pi / 4)
+
+    server_commands = {
+        "operation_code": OperationCode.EXECUTE_PULSE_SEQUENCE,
+        "cfg": config,
+        "sequence": sequence,
+        "qubits": [qubit],
+        "weights": {0: kernel},
+    }
+
+    i, q = execute(server_commands, HOST, PORT)
+
+The weights are resampled to the readout length, so their number of samples does not need to match it exactly.
 
 Example of a qubit spectroscopy
 """""""""""""""""""""""""""""""

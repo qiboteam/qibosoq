@@ -3,7 +3,7 @@
 import logging
 from abc import abstractmethod
 from dataclasses import asdict
-from typing import Dict, List, Set, Tuple, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 from qick import QickProgram, QickSoc
@@ -22,16 +22,28 @@ from qibosoq.components.pulses import (
     Pulse,
     Rectangular,
 )
+from qibosoq.firmware import Firmware
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
 
+MAX_WEIGHT = 2**15 - 2
+"""Largest weight of a weighted buffer, which qick uses as weight 1."""
 
-def check_not_mux(soccfg, pulse: Pulse):
+WEIGHTED_BUFFER_GAIN = -1j * MAX_WEIGHT / 2**16
+"""Gain of the weighted buffer with weight 1, measured on hardware.
+
+In ``axis_weighted_buffer`` (1.2, 1.3), the matched filter takes the upper 16
+bits as I while qick puts I in the lower ones (-j), and keeps bits 31..16 of
+the products with the weights (1/2).
+"""
+
+
+def check_not_mux(firmware: Firmware, pulse: Pulse):
     """Raise if a pulse that is not a multiplexed readout targets a mux generator.
 
     A mux generator only plays the readout tones declared with it.
     """
-    if "n_tones" in soccfg["gens"][pulse.dac]:
+    if firmware.gens[pulse.dac].is_mux:
         raise ValueError(
             f"Generator {pulse.dac} is multiplexed and only plays readout pulses, "
             f"but got a {pulse.type} pulse ({pulse.name})."
@@ -76,6 +88,7 @@ class BaseProgram(QickProgram):
         """
         self.soc = soc
         self.soccfg = soc  # this is used by qick
+        self.firmware = Firmware.from_soccfg(soc)
 
         self.sequence = sequence
         self.pulse_sequence = [elem for elem in sequence if isinstance(elem, Pulse)]
@@ -84,8 +97,9 @@ class BaseProgram(QickProgram):
         # general settings
         self.ro_time_of_flight = qpcfg.ro_time_of_flight
 
-        # mux settings
-        self.is_mux = qibosoq_cfg.IS_MULTIPLEXED
+        # mux settings: tProc v1 programs multiplex all the readouts if the
+        # board has a mux generator
+        self.is_mux = self.firmware.has_mux_gens
         self.readouts_per_experiment = len(
             [elem for elem in self.sequence if elem.type == "readout"]
         )
@@ -121,7 +135,7 @@ class BaseProgram(QickProgram):
 
             if gen_ch not in ch_already_declared:
                 ch_already_declared.append(gen_ch)
-                check_not_mux(self.soccfg, pulse)
+                check_not_mux(self.firmware, pulse)
                 sampling_rate = self.soccfg["gens"][gen_ch]["fs"]
                 zone = 1 if freq < sampling_rate / 2 else 2
                 self.declare_gen(gen_ch, nqz=zone)
@@ -464,18 +478,23 @@ class BaseProgramV2(AveragerProgramV2):
         qpcfg: Config,
         sequence: List[Element],
         qubits: List[Qubit],
+        *,
+        weights: Optional[Dict[int, np.ndarray]] = None,
         **kwargs,
     ):
         """Set up qibosoq for tProc v2.
 
         Extracts channel mappings and configurations.
+        ``weights`` maps an ADC to the complex weights of its weighted buffer.
         """
         self.soc = soc
         self.soccfg = soc  # this is used by qick
+        self.firmware = Firmware.from_soccfg(soc)
         self.sequence = sequence
         self.pulse_sequence = [elem for elem in sequence if isinstance(elem, Pulse)]
         self.element_index = {id(elem): idx for idx, elem in enumerate(sequence)}
         self.qubits = qubits
+        self.weights = weights or {}
         # ro_time_of_flight is given in tProc ticks, v2 schedules in us
         self.ro_time_of_flight = soc.cycles2us(qpcfg.ro_time_of_flight)
         self.rounds = qpcfg.rounds
@@ -553,29 +572,51 @@ class BaseProgramV2(AveragerProgramV2):
     def send_readout_config(self, readout: Element):
         """Send the readout config of ``readout``, if its ADC needs a new one.
 
-        The previous acquisition on the same ADC can still be running (it is
-        delayed by the time of flight), so the config is sent with the trigger
-        and an unchanged config is not sent.
+        An unchanged config is not sent.
         """
         idx = self.element_index[id(readout)]
         if idx in self.readout_config_changes:
             self.send_readoutconfig(
                 ch=readout.adc,
                 name=self.readout_config_names[idx],
-                t=self.ro_time_of_flight,
+                t=self.readout_config_time(idx),
             )
+
+    def readout_config_time(self, idx: int) -> float:
+        """Return when to send the config of a readout (us, from its start).
+
+        The readout applies a new config a few hundred ns after it is sent
+        (about 340 ns on the ZCU216): sent with the trigger, the start of the
+        acquisition would be down-converted with the previous config. So it is
+        sent with the readout pulse, a time of flight before the trigger, as in
+        the qick examples, unless the previous acquisition on the same ADC is
+        still running: then it is sent when that ends, at most with the trigger.
+        With a swept delay in between, it is sent with the trigger.
+        """
+        adc = self.sequence[idx].adc
+        gap = 0.0
+        for prev in range(idx, 0, -1):
+            delay = self.sequence[prev].start_delay
+            if not isinstance(delay, (int, float)):
+                return self.ro_time_of_flight
+            gap += delay
+            elem = self.sequence[prev - 1]
+            if elem.type == "readout" and elem.adc == adc:
+                end = self.ro_time_of_flight + elem.duration - gap
+                return min(max(end, 0.0), self.ro_time_of_flight)
+        return 0.0
 
     def is_mux_gen(self, gen_ch: int) -> bool:
         """Return whether a generator is multiplexed (plays several tones)."""
-        return "n_tones" in self.soccfg["gens"][gen_ch]
+        return self.firmware.gens[gen_ch].is_mux
 
     def is_static_readout(self, adc_ch: int) -> bool:
         """Return whether a readout is configured by PYNQ, not by the tProc.
 
-        Only tProc-controlled readouts have ``tproc_ctrl``. The others (e.g. PFB
-        readouts) take their frequency in declare_readout, fixed per program.
+        Static readouts (e.g. PFB readouts) take their frequency in
+        declare_readout, fixed per program.
         """
-        return "tproc_ctrl" not in self.soccfg["readouts"][adc_ch]
+        return not self.firmware.readouts[adc_ch].tproc_controlled
 
     def declare_nqz_zones(self, pulse_sequence: List[Pulse]):
         """Declare nqz zone (1-2) for a given PulseSequence.
@@ -614,7 +655,7 @@ class BaseProgramV2(AveragerProgramV2):
             ch_to_pulses.setdefault(pulse.dac, []).append(pulse)
 
         for pulses in ch_to_pulses.values():
-            check_not_mux(self.soccfg, pulses[0])
+            check_not_mux(self.firmware, pulses[0])
             self.declare_nqz_zones(pulses)
 
     def declare_readout_freq(self):
@@ -666,10 +707,15 @@ class BaseProgramV2(AveragerProgramV2):
                     length=readout.duration,
                     freq=readout.frequency,
                     gen_ch=ro_gen_ch,
+                    weights=self.readout_weights(adc_ch, readout.duration),
                 )
             else:
                 # frequency and generator are set by the readout config
-                self.declare_readout(ch=adc_ch, length=readout.duration)
+                self.declare_readout(
+                    ch=adc_ch,
+                    length=readout.duration,
+                    weights=self.readout_weights(adc_ch, readout.duration),
+                )
 
             if static:
                 continue
@@ -700,6 +746,80 @@ class BaseProgramV2(AveragerProgramV2):
             if last_config.get(adc_ch) != configs[key]:
                 self.readout_config_changes.add(idx)
             last_config[adc_ch] = configs[key]
+
+        for adc_ch in self.weights:
+            if adc_ch not in self.ro_chs:
+                raise ValueError(
+                    f"Weights were sent, but there is no readout on ADC {adc_ch}."
+                )
+
+    def readout_weights(self, adc_ch: int, duration: float) -> Optional[np.ndarray]:
+        """Return the int16 (I, Q) weights to declare with a readout.
+
+        The weights are resampled to the readout length. A weighted buffer
+        holds at most ``wgt_maxlen`` weights: the samples after them would
+        use stale weights, so longer readouts are rejected. Without weights,
+        qick loads weights equal to 1.
+        """
+        weights = self.weights.get(adc_ch)
+        readout = self.firmware.readouts[adc_ch]
+        if not readout.has_weights:
+            if weights is not None:
+                raise ValueError(
+                    f"Readout {adc_ch} has no weighted buffer, it cannot take weights."
+                )
+            return None
+
+        length = self.us2cycles(ro_ch=adc_ch, us=duration)
+        if length > readout.wgt_maxlen:
+            raise ValueError(
+                f"Readout {adc_ch} lasts {length} samples, but its weighted buffer "
+                f"holds at most {readout.wgt_maxlen} weights."
+            )
+        if weights is None:
+            return None
+        if max(np.abs(weights.real).max(), np.abs(weights.imag).max()) > 1:
+            raise ValueError(
+                f"The I and Q weights of readout {adc_ch} must be between -1 and 1."
+            )
+        i_vals = resample_envelope(weights.real, length)
+        q_vals = resample_envelope(weights.imag, length)
+        return np.round(np.stack([i_vals, q_vals], axis=-1) * MAX_WEIGHT).astype(
+            np.int16
+        )
+
+    def correct_weighted(self, ch: int, data: np.ndarray, per_sample: bool = False):
+        """Turn the (..., 2) I/Q values of a weighted buffer into ``w * x``.
+
+        The weighted buffer reads I and Q swapped and drops 16 bits of the
+        product of the samples with the weights, so it returns
+        ``WEIGHTED_BUFFER_GAIN * w * x`` (measured on hardware, qick does not
+        correct it). This holds also without weights, with qick's defaults.
+        qick also removes the IQ offset of the readout as if the gain and
+        the weights were 1.
+
+        ``per_sample`` is for decimated traces, where sample ``k`` has weight
+        ``w[k]``. Otherwise the values are averages over the readout, with
+        weight ``mean(w)``. Values of unweighted buffers are returned as they are.
+        """
+        if not self.firmware.readouts[ch].has_weights:
+            return data
+        weights = self.ro_chs[ch].get("weights")
+        weight: Union[complex, np.ndarray] = 1
+        if weights is not None:
+            per_weight = (weights[:, 0] + 1j * weights[:, 1]) / MAX_WEIGHT
+            weight = per_weight if per_sample else complex(per_weight.mean())
+        offset = self._ro_offset(ch, self.ro_chs[ch].get("ro_config")) * (1 + 1j)
+        values = np.asarray(data, dtype=float) @ np.array([1, 1j])
+        values = (values + offset) / WEIGHTED_BUFFER_GAIN - weight * offset
+        return np.stack([values.real, values.imag], axis=-1)
+
+    def correct_decimated(self, traces: List[np.ndarray]) -> List[np.ndarray]:
+        """Correct the decimated traces of ``acquire_decimated``, one per readout."""
+        return [
+            self.correct_weighted(ch, trace, per_sample=True)
+            for trace, ch in zip(traces, self.ro_chs)
+        ]
 
     def execute_readout(self, readout: Element):
         """Schedule a v2 readout, with or without a DAC pulse.
@@ -892,7 +1012,7 @@ class BaseProgramV2(AveragerProgramV2):
             tones = self.mux_tones.setdefault(elem.dac, [])
             tone = next((tone for tone in tones if tone.adc == elem.adc), None)
             if tone is None:
-                n_tones = self.soccfg["gens"][elem.dac]["n_tones"]
+                n_tones = self.firmware.gens[elem.dac].n_tones
                 if len(tones) == n_tones:
                     raise ValueError(
                         f"Multiplexed generator {elem.dac} supports {n_tones} tones "
@@ -969,8 +1089,11 @@ class BaseProgramV2(AveragerProgramV2):
 
         # buf: list of arrays (one per readout channel).
         # Each array has shape (...sweep_dims..., 2) where [..., 0]=I, [..., 1]=Q.
-        toti = [np.array(ch)[..., 0].tolist() for ch in buf]
-        totq = [np.array(ch)[..., 1].tolist() for ch in buf]
+        toti, totq = [], []
+        for data, ch in zip(buf, self.ro_chs):
+            data = self.correct_weighted(ch, np.array(data))
+            toti.append(data[..., 0].tolist())
+            totq.append(data[..., 1].tolist())
         return toti, totq
 
     def collect_shots(self) -> Tuple[list, list]:
@@ -984,6 +1107,7 @@ class BaseProgramV2(AveragerProgramV2):
             shots = np.moveaxis(raw.astype(float), self.avg_level, -3)
             if not ro["edge_counting"]:
                 shots = shots / ro["length"] - self._ro_offset(ch, ro.get("ro_config"))
+                shots = self.correct_weighted(ch, shots)
             # -> (2, reads, *sweeps, reps)
             shots = np.moveaxis(shots, [-1, -2], [0, 1])
             if shots.ndim > 4:

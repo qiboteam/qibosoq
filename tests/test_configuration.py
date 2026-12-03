@@ -12,7 +12,6 @@ variables = {
     "QIBOSOQ_PROGRAM_LOGGER_FILE": "/logs/program.log",
     "QIBOSOQ_PROGRAM_LOGGER_NAME": "myprogramlogger",
     "QIBOSOQ_BITSTREAM": "/qicksoc.bit",
-    "QIBOSOQ_IS_MULTIPLEXED": "False",
 }
 
 
@@ -26,7 +25,6 @@ def test_configuration_changes():
     assert cfg.PROGRAM_LOGGER_FILE == "/logs/program.log"
     assert cfg.PROGRAM_LOGGER_NAME == "myprogramlogger"
     assert cfg.QICKSOC_LOCATION == "/qicksoc.bit"
-    assert cfg.IS_MULTIPLEXED is False
 
 
 @mock.patch.dict(os.environ, {})
@@ -41,4 +39,5 @@ def test_configuration_default():
     assert (
         cfg.QICKSOC_LOCATION == "/home/xilinx/jupyter_notebooks/qick_111_rfbv1_mux.bit"
     )
-    assert cfg.IS_MULTIPLEXED is True
+    # multiplexing is detected from the firmware, not configured
+    assert not hasattr(cfg, "IS_MULTIPLEXED")

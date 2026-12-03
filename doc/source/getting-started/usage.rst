@@ -21,8 +21,6 @@ A list of the configurable variables (with values set to the default ones) is th
    export QIBOSOQ_PROGRAM_LOGGER_NAME=qick_logger
    # bitsream path
    export QIBOSOQ_BITSTREAM=/usr/local/share/pynq-venv/lib/python3.10/site-packages/qick/qick_111.bit
-   # is the readout multiplexed?
-   export QIBOSOQ_IS_MULTIPLEXED=False
    # is an external clock used as a reference?
    export QIBOSOQ_EXT_CLK=False
 
@@ -39,6 +37,10 @@ To run the server:
 
     nohup sudo -E python -m qibosoq &
     sudo -E python -m qibosoq  # or with on-screen output
+
+When it starts, the server loads the bitstream and detects the firmware from it: the tProcessor version and, channel by channel, the generators (e.g. multiplexed or not) and the readouts (e.g. tProc-controlled or not, with a weighted buffer or not).
+No configuration is needed for this, and the detected firmware is written in the log file.
+Clients can read the same information with :func:`qibosoq.client.get_firmware_config`.
 
 To close the server you will need to find the PID of the process (present in the second line of the log file) and:
 
