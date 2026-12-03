@@ -572,17 +572,39 @@ class BaseProgramV2(AveragerProgramV2):
     def send_readout_config(self, readout: Element):
         """Send the readout config of ``readout``, if its ADC needs a new one.
 
-        The previous acquisition on the same ADC can still be running (it is
-        delayed by the time of flight), so the config is sent with the trigger
-        and an unchanged config is not sent.
+        An unchanged config is not sent.
         """
         idx = self.element_index[id(readout)]
         if idx in self.readout_config_changes:
             self.send_readoutconfig(
                 ch=readout.adc,
                 name=self.readout_config_names[idx],
-                t=self.ro_time_of_flight,
+                t=self.readout_config_time(idx),
             )
+
+    def readout_config_time(self, idx: int) -> float:
+        """Return when to send the config of a readout (us, from its start).
+
+        The readout applies a new config a few hundred ns after it is sent
+        (about 340 ns on the ZCU216): sent with the trigger, the start of the
+        acquisition would be down-converted with the previous config. So it is
+        sent with the readout pulse, a time of flight before the trigger, as in
+        the qick examples, unless the previous acquisition on the same ADC is
+        still running: then it is sent when that ends, at most with the trigger.
+        With a swept delay in between, it is sent with the trigger.
+        """
+        adc = self.sequence[idx].adc
+        gap = 0.0
+        for prev in range(idx, 0, -1):
+            delay = self.sequence[prev].start_delay
+            if not isinstance(delay, (int, float)):
+                return self.ro_time_of_flight
+            gap += delay
+            elem = self.sequence[prev - 1]
+            if elem.type == "readout" and elem.adc == adc:
+                end = self.ro_time_of_flight + elem.duration - gap
+                return min(max(end, 0.0), self.ro_time_of_flight)
+        return 0.0
 
     def is_mux_gen(self, gen_ch: int) -> bool:
         """Return whether a generator is multiplexed (plays several tones)."""

@@ -883,6 +883,24 @@ def test_v2_readout_config_waits_for_the_previous_acquisition(soc_v2):
     assert configs[1] >= windows[0][1]
 
 
+def test_v2_readout_config_sent_before_the_trigger(soc_v2):
+    """The readout applies a config after a latency, it is sent with the pulse."""
+    sequence = [v2_pulse("readout0", "readout", 6, 0, 0.5, duration=1.0)]
+    if "tproc_ctrl" not in soc_v2["readouts"][0]:
+        pytest.skip("static readouts are configured at declaration")
+    program = ExecutePulseSequenceV2(
+        soc_v2, Config(ro_time_of_flight=200), sequence, [Qubit()]
+    )
+
+    times = {
+        type(macro).__name__: macro.t
+        for macro in program.macro_list
+        if type(macro).__name__ in ("ConfigReadout", "Trigger")
+    }
+    assert times["ConfigReadout"] == pytest.approx(0)
+    assert times["Trigger"] == pytest.approx(program.ro_time_of_flight)
+
+
 @pytest.mark.parametrize(
     "file, is_mux",
     [("qick_config_standard.json", False), ("qick_config_multiplexed.json", True)],
