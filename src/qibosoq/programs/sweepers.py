@@ -1,8 +1,9 @@
 """Program used by qibosoq to execute sweeps."""
 
 import logging
-from typing import Iterable, List, Union
+from typing import Dict, Iterable, List, Optional, Union
 
+import numpy as np
 from qick import NDAveragerProgram, QickSoc
 from qick.asm_v2 import AveragerProgramV2, QickSweep1D
 from qick.averager_program import QickSweep, merge_sweeps
@@ -195,10 +196,11 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         sequence: List[Element],
         qubits: List[Qubit],
         *sweepers: Sweeper,
+        weights: Optional[Dict[int, np.ndarray]] = None,
     ):
         """Init function, stores sweepers before calling super.__init__."""
         self.sweepers = list(sweepers)
-        super().__init__(soc, qpcfg, sequence, qubits)
+        super().__init__(soc, qpcfg, sequence, qubits, weights=weights)
 
     def validate(self, sweeper: Sweeper):
         """Raise if the sweeper requests an unsupported combination."""
