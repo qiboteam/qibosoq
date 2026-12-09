@@ -451,8 +451,9 @@ def test_execute_sweeps_v2_validation(soc_v2):
         ExecuteSweepsV2(soc_v2, Config(), v2_sequence(), [Qubit()], bias)
 
 
+@pytest.mark.parametrize("rounds", [1, 2])
 @pytest.mark.parametrize("reps_innermost", [False, True])
-def test_execute_sweeps_v2_single_shots(soc_v2, reps_innermost):
+def test_execute_sweeps_v2_single_shots(soc_v2, reps_innermost, rounds):
     sweepers = [
         Sweeper(
             expts=3,
@@ -470,28 +471,36 @@ def test_execute_sweeps_v2_single_shots(soc_v2, reps_innermost):
         ),
     ]
     reps = 2
-    config = Config(reps=reps, reps_innermost=reps_innermost)
+    config = Config(reps=reps, reps_innermost=reps_innermost, rounds=rounds)
     program = ExecuteSweepsV2(soc_v2, config, v2_sequence(), [Qubit()], *sweepers)
 
     loop_dims = [loop[1] for loop in program.loops]
     raw = np.arange(np.prod(loop_dims) * 2, dtype=float).reshape(*loop_dims, 1, 2)
-    program.acquire = lambda soc, rounds=1, progress=True: setattr(
-        program, "acc_buf", [raw]
-    )
+    calls = []
+
+    def acquire(soc, rounds=1, progress=True):
+        # qick overwrites the raw buffer at every round
+        program.acc_buf = [raw + 1000 * len(calls)]
+        calls.append(rounds)
+
+    program.acquire = acquire
 
     toti, totq = program.perform_experiment(None, average=False)
 
+    assert calls == [1] * rounds
     ro_ch, ro = next(iter(program.ro_chs.items()))
     offset = program._ro_offset(ro_ch, ro.get("ro_config"))
     # one adc, (readouts, sweep points, shots), as in tProc v1
-    assert np.array(toti).shape == (1, 1, 3 * 4, reps)
-    for p0 in range(3):
-        for p1 in range(4):
-            for shot in range(reps):
-                index = (p0, p1, shot) if reps_innermost else (shot, p0, p1)
-                expected = raw[index][0] / ro["length"] - offset
-                assert toti[0][0][p0 * 4 + p1][shot] == pytest.approx(expected[0])
-                assert totq[0][0][p0 * 4 + p1][shot] == pytest.approx(expected[1])
+    assert np.array(toti).shape == (1, 1, 3 * 4, rounds * reps)
+    for r in range(rounds):
+        for p0 in range(3):
+            for p1 in range(4):
+                for shot in range(reps):
+                    index = (p0, p1, shot) if reps_innermost else (shot, p0, p1)
+                    expected = (raw[index][0] + 1000 * r) / ro["length"] - offset
+                    point = toti[0][0][p0 * 4 + p1], totq[0][0][p0 * 4 + p1]
+                    assert point[0][r * reps + shot] == pytest.approx(expected[0])
+                    assert point[1][r * reps + shot] == pytest.approx(expected[1])
 
 
 def test_execute_sweeps_single_shots(soc):
@@ -530,6 +539,39 @@ def test_execute_sweeps_single_shots(soc):
                 expected = raw[shot, p0, p1, 0] / length
                 assert toti[0][0][p0 * 4 + p1][shot] == pytest.approx(expected[0])
                 assert totq[0][0][p0 * 4 + p1][shot] == pytest.approx(expected[1])
+
+
+def test_execute_sweeps_single_shots_of_every_round(soc):
+    sweeper = Sweeper(
+        expts=3, parameters=[Parameter.AMPLITUDE], starts=[0], stops=[0.5], indexes=[0]
+    )
+    reps, rounds = 2, 3
+    sequence = v2_sequence()
+    sequence[0].adc = 0
+    config = Config(reps=reps, rounds=rounds)
+    program = ExecuteSweeps(soc, config, sequence, [Qubit()], sweeper)
+    raw = np.arange(reps * 3 * 2, dtype=float).reshape(reps, 3, 1, 2)
+    calls = []
+
+    def acquire(soc, **kwargs):
+        # qick overwrites the raw buffer at every round
+        program.acc_buf = [raw + 1000 * len(calls)]
+        calls.append(program.rounds)
+
+    program.acquire = acquire
+
+    toti, _ = program.perform_experiment(None, average=False)
+
+    assert calls == [1] * rounds
+    assert program.rounds == rounds
+    length = soc.us2cycles(sequence[1].duration, ro_ch=0)
+    # one adc, (readouts, sweep points, shots), the rounds one after the other
+    assert np.array(toti).shape == (1, 1, 3, rounds * reps)
+    for r in range(rounds):
+        for point in range(3):
+            for shot in range(reps):
+                expected = (raw[shot, point, 0, 0] + 1000 * r) / length
+                assert toti[0][0][point][r * reps + shot] == pytest.approx(expected)
 
 
 def v2_mux_sequence():

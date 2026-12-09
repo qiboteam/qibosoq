@@ -571,12 +571,18 @@ def test_v2_time_of_flight_in_ticks(soc_v2):
 
 
 def fake_acquire(program, raw):
-    """Replace acquire() with one that fills the raw buffer and records rounds."""
+    """Replace acquire() with one that fills the raw buffer and records rounds.
+
+    Each call adds 1000 times the call index to ``raw``, as qick overwrites the
+    raw buffer at every round.
+    """
+    program.acquired_rounds = []
 
     def acquire(soc, rounds=1, progress=True):
-        program.acquired_rounds = rounds
-        program.acc_buf = [raw]
-        return [raw.mean(axis=program.avg_level)]
+        call = len(program.acquired_rounds)
+        program.acquired_rounds.append(rounds)
+        program.acc_buf = [raw + 1000 * call]
+        return [program.acc_buf[0].mean(axis=program.avg_level)]
 
     program.acquire = acquire
 
@@ -586,28 +592,44 @@ def normalized(program, raw):
     return raw / ro["length"] - program._ro_offset(ro_ch, ro.get("ro_config"))
 
 
-def test_v2_single_shots(soc_v2):
+@pytest.mark.parametrize("rounds", [1, 3])
+def test_v2_single_shots(soc_v2, rounds):
     sequence = [
         v2_pulse("readout0", "readout", 6, 0, 0),
         v2_pulse("readout1", "readout", 6, 0, 0.1),
     ]
     reps = 5
     program = ExecutePulseSequenceV2(
-        soc_v2, Config(reps=reps, rounds=3), sequence, [Qubit()]
+        soc_v2, Config(reps=reps, rounds=rounds), sequence, [Qubit()]
     )
     raw = np.arange(reps * 2 * 2, dtype=float).reshape(reps, 2, 2)
     fake_acquire(program, raw)
 
     toti, totq = program.perform_experiment(None, average=False)
 
-    assert program.acquired_rounds == 3
-    expected = normalized(program, raw)
-    # one adc, (readouts, shots), as in tProc v1
-    assert np.array(toti).shape == (1, 2, reps)
-    for read in range(2):
-        for shot in range(reps):
-            assert toti[0][read][shot] == pytest.approx(expected[shot, read, 0])
-            assert totq[0][read][shot] == pytest.approx(expected[shot, read, 1])
+    # qick keeps the shots of the last round only: one round per acquire
+    assert program.acquired_rounds == [1] * rounds
+    # one adc, (readouts, shots), as in tProc v1, the rounds one after the other
+    assert np.array(toti).shape == (1, 2, rounds * reps)
+    for r in range(rounds):
+        expected = normalized(program, raw + 1000 * r)
+        for read in range(2):
+            for shot in range(reps):
+                index = r * reps + shot
+                assert toti[0][read][index] == pytest.approx(expected[shot, read, 0])
+                assert totq[0][read][index] == pytest.approx(expected[shot, read, 1])
+
+
+def test_v2_averages_use_qick_rounds(soc_v2):
+    sequence = [v2_pulse("readout0", "readout", 6, 0, 0)]
+    program = ExecutePulseSequenceV2(
+        soc_v2, Config(reps=5, rounds=3), sequence, [Qubit()]
+    )
+    fake_acquire(program, np.ones((5, 1, 2)))
+
+    program.perform_experiment(None, average=True)
+
+    assert program.acquired_rounds == [3]
 
 
 @pytest.mark.parametrize("measurement_first", [False, True])
