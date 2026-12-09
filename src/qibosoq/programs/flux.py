@@ -1,7 +1,7 @@
 """Flux program used by qibosoq to execute sequences and sweeps."""
 
 import logging
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from qick import QickSoc
@@ -17,12 +17,20 @@ from qibosoq.components.pulses import (
     Rectangular,
     samples_digest,
 )
-from qibosoq.programs.base import BaseProgram, BaseProgramV2, resample_envelope
+from qibosoq.programs.base import (
+    BaseProgram,
+    BaseProgramV2,
+    param_extremes,
+    resample_envelope,
+)
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
 
 BIAS_SETTLE_TIME = 0.1
 """Time (us) waited after setting a flux bias, before playing other pulses."""
+
+MIN_PULSE_CYCLES = 3
+"""Shortest pulse a generator plays (fabric cycles)."""
 
 
 class FluxProgram(BaseProgram):
@@ -231,6 +239,8 @@ class FluxProgramV2(BaseProgramV2):
         weights: Optional[Dict[int, np.ndarray]] = None,
     ):
         """Call super().__init__."""
+        # names of the flux pulses registered by _register_const_flux_pulse
+        self.const_flux_pulses: Set[str] = set()
         super().__init__(soc, qpcfg, sequence, qubits, weights=weights)
 
     def _flux_qubits(self):
@@ -333,6 +343,45 @@ class FluxProgramV2(BaseProgramV2):
                 return qubit.bias if qubit.bias else 0
         return 0.0
 
+    def sweetspot_gain(self, gen_ch: int):
+        """Return the bias of the qubit flux-controlled by ``gen_ch``.
+
+        It is a QickSweep1D if the bias of the qubit is swept.
+        """
+        for qi, qubit in enumerate(self.qubits):
+            if qubit.dac == gen_ch:
+                return self.bias_sweeps.get(qi, float(qubit.bias or 0))
+        return 0.0
+
+    def _register_const_flux_pulse(self, pulse: Pulse, amplitude=None, duration=None):
+        """Register a rectangular flux pulse as a constant pulse.
+
+        Unlike an envelope, a constant pulse can take a swept amplitude,
+        duration and sweetspot. The pulse holds its last value, so a short
+        pulse brings the flux back to the sweetspot after it.
+        """
+        gen_ch = pulse.dac
+        sweetspot = self.sweetspot_gain(gen_ch)
+        gain = sweetspot + (pulse.amplitude if amplitude is None else amplitude)
+        if max(abs(value) for value in param_extremes(gain)) > 1:
+            raise ValueError("Flux pulse got amplitude > 1")
+
+        name = self.pulse_name(pulse)
+        common = dict(ch=gen_ch, style="const", freq=0, phase=0, stdysel="last")
+        self.add_pulse(
+            name=name,
+            gain=gain,
+            length=pulse.duration if duration is None else duration,
+            **common,
+        )
+        self.add_pulse(
+            name=f"flux_return_{name}",
+            gain=sweetspot,
+            length=self.soc.cycles2us(MIN_PULSE_CYCLES, gen_ch=gen_ch),
+            **common,
+        )
+        self.const_flux_pulses.add(name)
+
     def _register_flux_pulse(self, pulse: Pulse):
         """Pre-register a flux pulse envelope and pulse definition.
 
@@ -392,7 +441,10 @@ class FluxProgramV2(BaseProgramV2):
 
     def execute_flux_pulse(self, pulse: Pulse):
         """Fire a pre-registered flux pulse (_register_flux_pulse must be called first)."""
-        self.pulse(ch=pulse.dac, name=self.pulse_name(pulse), t="auto")
+        name = self.pulse_name(pulse)
+        self.pulse(ch=pulse.dac, name=name, t="auto")
+        if name in self.const_flux_pulses:
+            self.pulse(ch=pulse.dac, name=f"flux_return_{name}", t="auto")
 
     def declare_nqz_flux(self):
         """Declare nqz = 1 for used flux channel."""

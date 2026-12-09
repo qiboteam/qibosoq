@@ -1,7 +1,9 @@
 """Program used by qibosoq to execute sweeps."""
 
+import itertools
 import logging
-from typing import Dict, Iterable, List, Optional, Union
+from dataclasses import replace
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 from qick import NDAveragerProgram, QickSoc
@@ -10,10 +12,20 @@ from qick.averager_program import QickSweep, merge_sweeps
 
 import qibosoq.configuration as qibosoq_cfg
 from qibosoq.components.base import Config, Parameter, Qubit, Sweeper
-from qibosoq.components.pulses import Element, Pulse
+from qibosoq.components.pulses import Element, Pulse, Rectangular
+from qibosoq.firmware import Firmware
 from qibosoq.programs.flux import FluxProgram, FluxProgramV2
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
+
+SWEPT_ATTRIBUTES = {
+    Parameter.FREQUENCY: "frequency",
+    Parameter.AMPLITUDE: "amplitude",
+    Parameter.RELATIVE_PHASE: "relative_phase",
+    Parameter.DELAY: "start_delay",
+    Parameter.DURATION: "duration",
+}
+"""Element attribute set by each parameter of a software sweeper."""
 
 
 def reversed_sweepers(sweepers: Union[Sweeper, Iterable[Sweeper]]) -> List[Sweeper]:
@@ -203,59 +215,50 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         super().__init__(soc, qpcfg, sequence, qubits, weights=weights)
 
     def validate(self, sweeper: Sweeper):
-        """Raise if the sweeper requests an unsupported combination."""
-        for idx, par in enumerate(sweeper.parameters):
+        """Raise if the sweeper requests an unsupported combination.
+
+        Sweepers that the tProc cannot run are rejected too: execute_sweeps_v2
+        unrolls them in software.
+        """
+        for par, jdx in zip(sweeper.parameters, sweeper.indexes):
             if par is Parameter.BIAS:
-                if any(pulse.type == "flux" for pulse in self.sequence):
-                    raise NotImplementedError(
-                        "Sweepers on bias are not compatible with flux pulses."
-                    )
-                if any(p is not Parameter.BIAS for p in sweeper.parameters):
-                    raise NotImplementedError(
-                        "Sweepers on bias cannot be combined with other sweepers."
-                    )
-                qubit = self.qubits[sweeper.indexes[idx]]
+                qubit = self.qubits[jdx]
                 if qubit.dac is None or qubit.bias is None:
                     raise ValueError(f"Bias swept qubit had incomplete values: {qubit}")
-            elif par is Parameter.DURATION:
-                raise NotImplementedError("Sweepers on duration are not implemented.")
-            else:
-                target = self.sequence[sweeper.indexes[idx]]
-                if target.type == "flux":
+                continue
+            target = self.sequence[jdx]
+            if target.type == "flux":
+                if par in (Parameter.FREQUENCY, Parameter.RELATIVE_PHASE):
                     raise NotImplementedError(
-                        "Sweepers on flux pulses are not implemented."
+                        f"Sweepers on {par.value} of flux pulses are not supported."
                     )
-                if not isinstance(target, Pulse) and par in (
-                    Parameter.AMPLITUDE,
-                    Parameter.RELATIVE_PHASE,
-                ):
+            elif not isinstance(target, Pulse) and par in (
+                Parameter.AMPLITUDE,
+                Parameter.RELATIVE_PHASE,
+            ):
+                raise NotImplementedError(
+                    f"Sweepers on {par.value} of an acquisition without "
+                    "pulse are not implemented."
+                )
+            group_idx = self.mux_group_of.get(id(target))
+            if group_idx is not None:
+                # mux tones are fixed at declaration, a delayed readout
+                # would still be played with the previous ones
+                if par is not Parameter.DELAY:
                     raise NotImplementedError(
-                        f"Sweepers on {par.value} of an acquisition without "
-                        "pulse are not implemented."
+                        f"Sweepers on {par.value} of multiplexed readouts "
+                        "are not implemented."
                     )
-                group_idx = self.mux_group_of.get(id(target))
-                if group_idx is not None:
-                    # mux tones are fixed at declaration, a delayed readout
-                    # would still be played with the previous ones
-                    if par is not Parameter.DELAY:
-                        raise NotImplementedError(
-                            f"Sweepers on {par.value} of multiplexed readouts "
-                            "are not implemented."
-                        )
-                    if self.multi_ro_pulses[group_idx][0] is not target:
-                        raise NotImplementedError(
-                            "Sweepers on delay of a multiplexed readout played "
-                            "with the previous ones are not implemented."
-                        )
-                if (
-                    par is Parameter.FREQUENCY
-                    and target.type == "readout"
-                    and self.is_static_readout(target.adc)
-                ):
+                if self.multi_ro_pulses[group_idx][0] is not target:
                     raise NotImplementedError(
-                        f"Readout {target.adc} is configured at declaration (static), "
-                        "its frequency cannot be swept."
+                        "Sweepers on delay of a multiplexed readout played "
+                        "with the previous ones are not implemented."
                     )
+        if is_software_sweeper(self.firmware, self.sequence, self.qubits, sweeper):
+            raise NotImplementedError(
+                f"The tProc cannot run {sweeper}, it must be unrolled in software "
+                "(see execute_sweeps_v2)."
+            )
 
     def _initialize(self, cfg):
         """Declare channels, add sweep loops, and pre-register all pulses."""
@@ -303,9 +306,23 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         self.register_bias_pulses()
 
         # Register each pulse, substituting QickSweep1D for swept parameters
+        bias_swept_dacs = {self.qubits[qi].dac for qi in self.bias_sweeps}
         for seq_idx, pulse in enumerate(self.sequence):
             if pulse.type == "flux":
-                self._register_flux_pulse(pulse)
+                swept = pulse_sweeps.get(seq_idx, {})
+                # a shaped flux pulse with any of these sweeps is unrolled
+                if (
+                    Parameter.AMPLITUDE in swept
+                    or Parameter.DURATION in swept
+                    or pulse.dac in bias_swept_dacs
+                ):
+                    self._register_const_flux_pulse(
+                        pulse,
+                        amplitude=swept.get(Parameter.AMPLITUDE),
+                        duration=swept.get(Parameter.DURATION),
+                    )
+                else:
+                    self._register_flux_pulse(pulse)
             elif pulse.type == "drive":
                 swept = pulse_sweeps.get(seq_idx, {})
                 self.add_pulse_to_register(
@@ -313,6 +330,7 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
                     freq=swept.get(Parameter.FREQUENCY),
                     gain=swept.get(Parameter.AMPLITUDE),
                     phase=swept.get(Parameter.RELATIVE_PHASE),
+                    length=swept.get(Parameter.DURATION),
                 )
             elif (
                 pulse.type == "readout"
@@ -332,3 +350,177 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
     def _body(self, cfg):
         """Execute inside all sweep loops. Identical to ExecutePulseSequenceV2."""
         self.play_sequence()
+
+
+def is_software_sweeper(
+    firmware: Firmware, sequence: List[Element], qubits: List[Qubit], sweeper: Sweeper
+) -> bool:
+    """Return whether the tProc cannot run ``sweeper``, to unroll in software.
+
+    These sweeps need a new program for each point:
+        - durations of readouts, whose acquisition window is set per program
+        - durations of shaped pulses, whose envelope depends on it
+        - amplitudes of shaped flux pulses, which hold it in the envelope
+        - biases of qubits with a shaped flux pulse, which holds the sweetspot
+          in the envelope
+        - frequencies of readouts configured by PYNQ (static), except for
+          multiplexed ones, whose tones are not swept
+    """
+    for par, idx in zip(sweeper.parameters, sweeper.indexes):
+        if par is Parameter.BIAS:
+            dac = qubits[idx].dac if idx < len(qubits) else None
+            if dac is not None and any(
+                elem.type == "flux"
+                and elem.dac == dac
+                and not isinstance(elem, Rectangular)
+                for elem in sequence
+            ):
+                return True
+            continue
+        target = sequence[idx]
+        if par is Parameter.DURATION and (
+            target.type == "readout" or not isinstance(target, Rectangular)
+        ):
+            return True
+        if (
+            par is Parameter.AMPLITUDE
+            and target.type == "flux"
+            and not isinstance(target, Rectangular)
+        ):
+            return True
+        if (
+            par is Parameter.FREQUENCY
+            and target.type == "readout"
+            and not firmware.readouts[target.adc].tproc_controlled
+            and not firmware.gens[target.dac].is_mux
+        ):
+            return True
+    return False
+
+
+def set_sweeper_point(
+    sweeper: Sweeper, point: int, sequence: List[Element], qubits: List[Qubit]
+):
+    """Set the values of the ``point``-th step of ``sweeper`` in place.
+
+    The steps match QickSweep1D, which reaches the stop value.
+    """
+    for par, idx, start, stop in zip(
+        sweeper.parameters, sweeper.indexes, sweeper.starts, sweeper.stops
+    ):
+        value = float(np.linspace(start, stop, sweeper.expts)[point])
+        if par is Parameter.BIAS:
+            qubits[idx].bias = value
+        else:
+            setattr(sequence[idx], SWEPT_ATTRIBUTES[par], value)
+
+
+def execute_sweeps_v2(
+    soc: QickSoc,
+    qpcfg: Config,
+    sequence: List[Element],
+    qubits: List[Qubit],
+    *sweepers: Sweeper,
+    weights: Optional[Dict[int, np.ndarray]] = None,
+    average: bool = True,
+    prepare: Optional[Callable[["ExecuteSweepsV2"], None]] = None,
+) -> Tuple[list, list]:
+    """Execute a sweep on tProc v2, unrolling in software what the tProc cannot run.
+
+    The sweepers that the tProc cannot run (see is_software_sweeper) are
+    unrolled: one ExecuteSweepsV2 program per point, with the other sweepers
+    in hardware. The results have the layout of a single program, as if
+    every sweeper ran in hardware. ``prepare`` is called with each program
+    before its execution.
+
+    Returns:
+        (toti, totq), as ExecuteSweepsV2.perform_experiment.
+    """
+    firmware = Firmware.from_soccfg(soc)
+    software = [
+        idx
+        for idx, sweeper in enumerate(sweepers)
+        if is_software_sweeper(firmware, sequence, qubits, sweeper)
+    ]
+    hardware = [idx for idx in range(len(sweepers)) if idx not in software]
+    for idx in software:
+        for par, jdx in zip(sweepers[idx].parameters, sweepers[idx].indexes):
+            if par is Parameter.BIAS and (
+                qubits[jdx].dac is None or qubits[jdx].bias is None
+            ):
+                raise ValueError(
+                    f"Bias swept qubit had incomplete values: {qubits[jdx]}"
+                )
+    if software:
+        logger.info(
+            "Unrolling %d sweepers in software (%d programs).",
+            len(software),
+            np.prod([sweepers[idx].expts for idx in software]),
+        )
+
+    results: List[Tuple[list, list]] = []
+    for point in itertools.product(*(range(sweepers[idx].expts) for idx in software)):
+        # programs change the elements of swept delays, so each gets a copy
+        point_sequence = [replace(elem) for elem in sequence]
+        point_qubits = [replace(qubit) for qubit in qubits]
+        for idx, step in zip(software, point):
+            set_sweeper_point(sweepers[idx], step, point_sequence, point_qubits)
+        program = ExecuteSweepsV2(
+            soc,
+            qpcfg,
+            point_sequence,
+            point_qubits,
+            *(sweepers[idx] for idx in hardware),
+            weights=weights,
+        )
+        if prepare is not None:
+            prepare(program)
+        results.append(program.perform_experiment(soc, average=average))
+
+    if not software:
+        return results[0]
+
+    return merge_software_results(
+        results,
+        [sweepers[idx].expts for idx in software],
+        [sweepers[idx].expts for idx in hardware],
+        np.argsort(software + hardware).tolist(),
+        average,
+    )
+
+
+def merge_software_results(
+    results: List[Tuple[list, list]],
+    software_dims: List[int],
+    hardware_dims: List[int],
+    order: List[int],
+    average: bool,
+) -> Tuple[list, list]:
+    """Merge the results of the programs of a software sweep.
+
+    ``results`` holds the (toti, totq) of each software point, the last
+    software sweeper being the innermost. ``order[k]`` is the position of the
+    k-th sweeper among the software ones followed by the hardware ones.
+    """
+    # the readouts axis stays first
+    axes = [0] + [1 + pos for pos in order]
+    output: Tuple[list, list] = ([], [])
+    for quadrature, values in enumerate(zip(*results)):
+        for channel in zip(*values):
+            data = [np.asarray(point_values) for point_values in channel]
+            if not average:
+                # (readouts, points, shots) -> (readouts, *sweeps, shots)
+                data = [
+                    point.reshape(point.shape[0], *hardware_dims, point.shape[-1])
+                    for point in data
+                ]
+            # (*software, readouts, *hardware[, shots])
+            stacked = np.reshape(data, (*software_dims, *data[0].shape))
+            stacked = np.moveaxis(stacked, len(software_dims), 0)
+            if average:
+                stacked = stacked.transpose(*axes)
+            else:
+                stacked = stacked.transpose(*axes, stacked.ndim - 1)
+                stacked = stacked.reshape(stacked.shape[0], -1, stacked.shape[-1])
+            output[quadrature].append(stacked.tolist())
+    return output

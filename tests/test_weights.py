@@ -339,13 +339,14 @@ def commands(opcode=OperationCode.EXECUTE_PULSE_SEQUENCE, **extra):
 @pytest.mark.parametrize(
     "opcode, program",
     [
-        (OperationCode.EXECUTE_PULSE_SEQUENCE, "ExecutePulseSequenceV2"),
-        (OperationCode.EXECUTE_SWEEPS, "ExecuteSweepsV2"),
+        (OperationCode.EXECUTE_PULSE_SEQUENCE, "qibosoq.server.ExecutePulseSequenceV2"),
+        # sweeps are run by execute_sweeps_v2
+        (OperationCode.EXECUTE_SWEEPS, "qibosoq.programs.sweepers.ExecuteSweepsV2"),
     ],
 )
 def test_execute_program_passes_weights(mocker, opcode, program):
     soc = weighted_soc()
-    programcls = mocker.patch.object(server, program)
+    programcls = mocker.patch(program)
     programcls.return_value.asm.return_value = ""
     programcls.return_value.perform_experiment.return_value = ([], [])
     extra = {}

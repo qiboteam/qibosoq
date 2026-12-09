@@ -8,8 +8,20 @@ import qick
 qick.QickSoc = None
 
 from qibosoq.components.base import Config, Parameter, Qubit, Sweeper
-from qibosoq.components.pulses import Measurement, Rectangular
-from qibosoq.programs.sweepers import ExecuteSweeps, ExecuteSweepsV2, reversed_sweepers
+from qibosoq.components.pulses import (
+    FluxExponential,
+    Gaussian,
+    Measurement,
+    Rectangular,
+)
+from qibosoq.firmware import Firmware
+from qibosoq.programs.sweepers import (
+    ExecuteSweeps,
+    ExecuteSweepsV2,
+    execute_sweeps_v2,
+    is_software_sweeper,
+    reversed_sweepers,
+)
 
 
 @pytest.fixture(params=[False, True])
@@ -438,8 +450,9 @@ def test_execute_sweeps_v2_loop_order(soc_v2):
 
 
 def test_execute_sweeps_v2_validation(soc_v2):
+    # the acquisition window cannot be swept by the tProc
     duration = Sweeper(
-        expts=5, parameters=[Parameter.DURATION], starts=[0], stops=[1], indexes=[0]
+        expts=5, parameters=[Parameter.DURATION], starts=[0], stops=[1], indexes=[1]
     )
     with pytest.raises(NotImplementedError):
         ExecuteSweepsV2(soc_v2, Config(), v2_sequence(), [Qubit()], duration)
@@ -630,3 +643,362 @@ def test_drive_pulse_on_mux_generator(soc_v2_multiplexed):
     sequence[0] = replace(sequence[0], dac=6)
     with pytest.raises(ValueError, match="multiplexed"):
         ExecuteSweepsV2(soc_v2_multiplexed, Config(), sequence, [Qubit()])
+
+
+def swept_loops(param):
+    """Loops a QickParam is swept on."""
+    return set(param.spans)
+
+
+def flux_sequence(pulse_cls=Rectangular, **kwargs):
+    """Drive, flux pulse on DAC 2 and readout."""
+    sequence = v2_sequence()
+    params = dict(
+        frequency=0,
+        amplitude=0.3,
+        relative_phase=0,
+        start_delay=0.04,
+        duration=0.1,
+        name="flux0",
+        type="flux",
+        dac=2,
+        adc=None,
+    )
+    params.update(kwargs)
+    return [sequence[0], pulse_cls(**params), replace(sequence[1], start_delay=0.1)]
+
+
+def flux_exponential(**kwargs):
+    return flux_sequence(FluxExponential, tau=0.01, upsilon=0.1, weight=0.1, **kwargs)
+
+
+def sweep(parameter, starts, stops, index, expts=5):
+    return Sweeper(
+        expts=expts,
+        parameters=[parameter],
+        starts=[starts],
+        stops=[stops],
+        indexes=[index],
+    )
+
+
+# duration
+
+
+def test_execute_sweeps_v2_duration(soc_v2):
+    sequence = v2_sequence()
+    program = ExecuteSweepsV2(
+        soc_v2, Config(), sequence, [Qubit()], sweep(Parameter.DURATION, 0.02, 0.1, 0)
+    )
+    pulse = program.pulses[program.pulse_name(sequence[0])]
+    assert swept_loops(pulse.params["length"]) == {"sweep_0"}
+
+
+@pytest.mark.parametrize(
+    "sequence, index",
+    [
+        # the envelope of a shaped pulse depends on its duration
+        (
+            [
+                Gaussian(
+                    frequency=100,
+                    amplitude=0.1,
+                    relative_phase=0,
+                    start_delay=0,
+                    duration=0.04,
+                    name="drive0",
+                    type="drive",
+                    dac=3,
+                    adc=None,
+                    rel_sigma=4,
+                ),
+                v2_sequence()[1],
+            ],
+            0,
+        ),
+        # the acquisition window is fixed for the whole program
+        (v2_sequence(), 1),
+        (measurement_sequence(), 1),
+    ],
+)
+def test_duration_software(soc_v2, sequence, index):
+    sweeper = sweep(Parameter.DURATION, 0.02, 0.1, index)
+    firmware = Firmware.from_soccfg(soc_v2)
+    assert is_software_sweeper(firmware, sequence, [Qubit()], sweeper)
+    with pytest.raises(NotImplementedError, match="software"):
+        ExecuteSweepsV2(soc_v2, Config(), sequence, [Qubit()], sweeper)
+
+
+# flux pulses
+
+
+def test_execute_sweeps_v2_flux_amplitude(soc_v2):
+    sequence = flux_sequence()
+    program = ExecuteSweepsV2(
+        soc_v2,
+        Config(),
+        sequence,
+        [Qubit(bias=0.1, dac=2)],
+        sweep(Parameter.AMPLITUDE, 0.0, 0.5, 1),
+    )
+    pulse = program.pulses[program.pulse_name(sequence[1])]
+    assert pulse.params["style"] == "const"
+    gain = pulse.params["gain"]
+    assert swept_loops(gain) == {"sweep_0"}
+    # the amplitude is added to the sweetspot
+    assert gain.start == pytest.approx(0.1)
+    assert gain.spans["sweep_0"] == pytest.approx(0.5)
+    # the flux returns to the sweetspot after the pulse
+    back = program.pulses[f"flux_return_{program.pulse_name(sequence[1])}"]
+    assert not back.params["gain"].is_sweep()
+    assert back.params["gain"].start == pytest.approx(0.1)
+
+
+def test_execute_sweeps_v2_flux_duration(soc_v2):
+    sequence = flux_sequence()
+    program = ExecuteSweepsV2(
+        soc_v2,
+        Config(),
+        sequence,
+        [Qubit(bias=0.1, dac=2)],
+        sweep(Parameter.DURATION, 0.02, 0.2, 1),
+    )
+    pulse = program.pulses[program.pulse_name(sequence[1])]
+    assert swept_loops(pulse.params["length"]) == {"sweep_0"}
+    assert not pulse.params["gain"].is_sweep()
+    assert pulse.params["gain"].start == pytest.approx(0.4)
+
+
+def test_execute_sweeps_v2_flux_delay(soc_v2):
+    ExecuteSweepsV2(
+        soc_v2,
+        Config(),
+        flux_sequence(),
+        [Qubit(bias=0.1, dac=2)],
+        sweep(Parameter.DELAY, 0.0, 0.2, 1),
+    )
+
+
+@pytest.mark.parametrize("parameter", [Parameter.FREQUENCY, Parameter.RELATIVE_PHASE])
+def test_execute_sweeps_v2_flux_unsupported(soc_v2, parameter):
+    with pytest.raises(NotImplementedError, match="flux"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            flux_sequence(),
+            [Qubit(bias=0.1, dac=2)],
+            sweep(parameter, 0.0, 0.2, 1),
+        )
+
+
+def test_execute_sweeps_v2_flux_amplitude_too_high(soc_v2):
+    with pytest.raises(ValueError, match="amplitude > 1"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            flux_sequence(),
+            [Qubit(bias=0.6, dac=2)],
+            sweep(Parameter.AMPLITUDE, 0.0, 0.5, 1),
+        )
+
+
+@pytest.mark.parametrize("parameter", [Parameter.AMPLITUDE, Parameter.DURATION])
+def test_flux_shaped_software(soc_v2, parameter):
+    sequence = flux_exponential()
+    sweeper = sweep(parameter, 0.1, 0.2, 1)
+    qubits = [Qubit(bias=0.1, dac=2)]
+    assert is_software_sweeper(Firmware.from_soccfg(soc_v2), sequence, qubits, sweeper)
+
+
+# bias
+
+
+def test_execute_sweeps_v2_bias_with_other_parameters(soc_v2):
+    sequence = v2_sequence()
+    sweeper = Sweeper(
+        expts=5,
+        parameters=[Parameter.BIAS, Parameter.AMPLITUDE],
+        starts=[0, 0],
+        stops=[0.5, 0.5],
+        indexes=[0, 0],
+    )
+    program = ExecuteSweepsV2(
+        soc_v2, Config(), sequence, [Qubit(bias=0.1, dac=2)], sweeper
+    )
+    bias = program.pulses["bias_sweetspot_2"].params["gain"]
+    drive = program.pulses[program.pulse_name(sequence[0])].params["gain"]
+    assert swept_loops(bias) == swept_loops(drive) == {"sweep_0"}
+
+
+def test_execute_sweeps_v2_bias_with_flux_on_other_dac(soc_v2):
+    sequence = flux_exponential()
+    qubits = [Qubit(bias=0.1, dac=2), Qubit(bias=0.2, dac=4)]
+    sweeper = sweep(Parameter.BIAS, 0.0, 0.5, 1)
+    assert not is_software_sweeper(
+        Firmware.from_soccfg(soc_v2), sequence, qubits, sweeper
+    )
+    program = ExecuteSweepsV2(soc_v2, Config(), sequence, qubits, sweeper)
+    assert swept_loops(program.pulses["bias_sweetspot_4"].params["gain"]) == {"sweep_0"}
+
+
+def test_execute_sweeps_v2_bias_with_flux_pulse(soc_v2):
+    sequence = flux_sequence()
+    sweepers = [
+        sweep(Parameter.BIAS, 0.0, 0.2, 0),
+        sweep(Parameter.AMPLITUDE, 0.0, 0.5, 1),
+    ]
+    program = ExecuteSweepsV2(
+        soc_v2, Config(), sequence, [Qubit(bias=0.1, dac=2)], *sweepers
+    )
+    name = program.pulse_name(sequence[1])
+    # the flux pulse moves with the swept sweetspot
+    gain = program.pulses[name].params["gain"]
+    assert swept_loops(gain) == {"sweep_0", "sweep_1"}
+    assert gain.start == pytest.approx(0.0)
+    back = program.pulses[f"flux_return_{name}"].params["gain"]
+    assert swept_loops(back) == {"sweep_0"}
+
+
+def test_bias_with_shaped_flux_software(soc_v2):
+    """A shaped flux pulse holds its sweetspot in the envelope samples."""
+    sweeper = sweep(Parameter.BIAS, 0.0, 0.2, 0)
+    qubits = [Qubit(bias=0.1, dac=2)]
+    firmware = Firmware.from_soccfg(soc_v2)
+    assert is_software_sweeper(firmware, flux_exponential(), qubits, sweeper)
+    assert not is_software_sweeper(firmware, flux_sequence(), qubits, sweeper)
+
+
+# software sweeps
+
+
+def test_static_readout_frequency_software(soc_v2_static, soc_v2_dynamic):
+    sweeper = sweep(Parameter.FREQUENCY, 90, 110, 1)
+    for soc, software in [(soc_v2_static, True), (soc_v2_dynamic, False)]:
+        firmware = Firmware.from_soccfg(soc)
+        assert (
+            is_software_sweeper(firmware, v2_sequence(), [Qubit()], sweeper) is software
+        )
+
+
+def fake_experiment(mocker):
+    """Mock perform_experiment, encoding the readout frequency and loop indexes."""
+    calls = []
+    reps = 2
+
+    def perform(self, soc, average=True):
+        calls.append(self)
+        freq = self.sequence[1].frequency
+        dims = [s.expts for s in self.sweepers]
+        points = np.arange(int(np.prod(dims)))
+        if average:
+            data = (freq * 1000 + points).reshape(1, *dims)
+        else:
+            shots = np.arange(reps)
+            data = (freq * 1000 + 10 * points[:, None] + shots).reshape(1, -1, reps)
+            if not dims:
+                data = data.reshape(1, reps)
+        return [data.tolist()], [(-data).tolist()]
+
+    mocker.patch.object(ExecuteSweepsV2, "perform_experiment", perform)
+    return calls, reps
+
+
+@pytest.mark.parametrize("software_first", [True, False])
+def test_execute_sweeps_v2_software_averaged(mocker, soc_v2_static, software_first):
+    calls, _ = fake_experiment(mocker)
+    software = sweep(Parameter.FREQUENCY, 100, 102, 1, expts=3)
+    hardware = sweep(Parameter.AMPLITUDE, 0, 0.5, 0, expts=4)
+    sweepers = [software, hardware] if software_first else [hardware, software]
+
+    toti, totq = execute_sweeps_v2(
+        soc_v2_static, Config(), v2_sequence(), [Qubit()], *sweepers
+    )
+
+    # one program per software point, with only the hardware sweepers
+    assert [c.sequence[1].frequency for c in calls] == [100, 101, 102]
+    assert all(c.sweepers == [hardware] for c in calls)
+    toti = np.array(toti)
+    expected_shape = (1, 1, 3, 4) if software_first else (1, 1, 4, 3)
+    assert toti.shape == expected_shape
+    for f in range(3):
+        for a in range(4):
+            index = (0, 0, f, a) if software_first else (0, 0, a, f)
+            assert toti[index] == (100 + f) * 1000 + a
+    assert np.array_equal(np.array(totq), -toti)
+
+
+@pytest.mark.parametrize("software_first", [True, False])
+def test_execute_sweeps_v2_software_single_shots(mocker, soc_v2_static, software_first):
+    calls, reps = fake_experiment(mocker)
+    software = sweep(Parameter.FREQUENCY, 100, 102, 1, expts=3)
+    hardware = sweep(Parameter.AMPLITUDE, 0, 0.5, 0, expts=4)
+    sweepers = [software, hardware] if software_first else [hardware, software]
+
+    toti, _ = execute_sweeps_v2(
+        soc_v2_static,
+        Config(reps=reps),
+        v2_sequence(),
+        [Qubit()],
+        *sweepers,
+        average=False,
+    )
+
+    toti = np.array(toti)
+    # (adcs, readouts, sweep points, shots), first sweeper outermost
+    assert toti.shape == (1, 1, 12, reps)
+    for f in range(3):
+        for a in range(4):
+            point = f * 4 + a if software_first else a * 3 + f
+            for shot in range(reps):
+                expected = (100 + f) * 1000 + 10 * a + shot
+                assert toti[0, 0, point, shot] == expected
+
+
+def test_execute_sweeps_v2_only_software(mocker, soc_v2_static):
+    calls, reps = fake_experiment(mocker)
+    software = sweep(Parameter.FREQUENCY, 100, 101, 1, expts=2)
+
+    toti, _ = execute_sweeps_v2(
+        soc_v2_static, Config(), v2_sequence(), [Qubit()], software
+    )
+    assert np.array(toti).tolist() == [[[100000, 101000]]]
+
+    toti, _ = execute_sweeps_v2(
+        soc_v2_static,
+        Config(reps=reps),
+        v2_sequence(),
+        [Qubit()],
+        software,
+        average=False,
+    )
+    assert np.array(toti).tolist() == [[[[100000, 100001], [101000, 101001]]]]
+
+
+def test_execute_sweeps_v2_software_parameters(mocker, soc_v2_static):
+    """Every parameter of a software sweeper is set at each point."""
+    calls, _ = fake_experiment(mocker)
+    sweeper = Sweeper(
+        expts=2,
+        parameters=[Parameter.FREQUENCY, Parameter.DURATION, Parameter.BIAS],
+        starts=[100, 1, 0.1],
+        stops=[101, 2, 0.2],
+        indexes=[1, 1, 0],
+    )
+    execute_sweeps_v2(
+        soc_v2_static, Config(), v2_sequence(), [Qubit(bias=0, dac=2)], sweeper
+    )
+    assert [c.sequence[1].frequency for c in calls] == [100, 101]
+    assert [c.sequence[1].duration for c in calls] == [1, 2]
+    assert [c.qubits[0].bias for c in calls] == pytest.approx([0.1, 0.2])
+
+
+def test_execute_sweeps_v2_software_bias_validation(soc_v2_static):
+    sweeper = Sweeper(
+        expts=2,
+        parameters=[Parameter.FREQUENCY, Parameter.BIAS],
+        starts=[100, 0.1],
+        stops=[101, 0.2],
+        indexes=[1, 0],
+    )
+    with pytest.raises(ValueError, match="incomplete"):
+        execute_sweeps_v2(soc_v2_static, Config(), v2_sequence(), [Qubit()], sweeper)
