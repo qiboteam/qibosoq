@@ -33,6 +33,11 @@ MIN_PULSE_CYCLES = 3
 """Shortest pulse a generator plays (fabric cycles)."""
 
 
+def delay_tag(index: int) -> str:
+    """Tag of the swept delay of the ``index``-th element."""
+    return f"delay_{index}"
+
+
 class FluxProgram(BaseProgram):
     """Abstract class for flux-tunable qubits programs."""
 
@@ -321,7 +326,11 @@ class FluxProgramV2(BaseProgramV2):
         self.set_bias("sweetspot")
 
         for pulse in self.sequence:
-            self.delay(pulse.start_delay)
+            # swept delays are tagged, to read their rounded values back
+            tag = None
+            if not isinstance(pulse.start_delay, (int, float)):
+                tag = delay_tag(self.element_index[id(pulse)])
+            self.delay(pulse.start_delay, tag=tag)
             if pulse.type == "readout":
                 group_idx = self.mux_group_of.get(id(pulse))
                 if group_idx is None:

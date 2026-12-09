@@ -1002,3 +1002,93 @@ def test_execute_sweeps_v2_software_bias_validation(soc_v2_static):
     )
     with pytest.raises(ValueError, match="incomplete"):
         execute_sweeps_v2(soc_v2_static, Config(), v2_sequence(), [Qubit()], sweeper)
+
+
+# rounding of the swept values
+
+
+def rounding_warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_duration_rounding_warning(soc_v2, caplog):
+    # 0.05 us steps are not a whole number of fabric cycles
+    with caplog.at_level("INFO"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            v2_sequence(),
+            [Qubit()],
+            sweep(Parameter.DURATION, 0.05, 0.6, 0, expts=12),
+        )
+    (message,) = rounding_warnings(caplog)
+    assert "duration" in message and "drive0" in message
+    assert "0.588" in message
+
+
+def test_duration_on_cycle_grid(soc_v2, caplog):
+    cycle = soc_v2.cycles2us(1, gen_ch=3)
+    with caplog.at_level("INFO"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            v2_sequence(),
+            [Qubit()],
+            sweep(Parameter.DURATION, 22 * cycle, (22 + 21 * 11) * cycle, 0, 12),
+        )
+    assert rounding_warnings(caplog) == []
+
+
+def test_flux_duration_rounding_warning(soc_v2, caplog):
+    with caplog.at_level("INFO"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            flux_sequence(),
+            [Qubit(bias=0.1, dac=2)],
+            sweep(Parameter.DURATION, 0.05, 0.6, 1, expts=12),
+        )
+    (message,) = rounding_warnings(caplog)
+    assert "duration" in message and "flux0" in message
+
+
+def test_delay_rounding_warning(soc_v2, caplog):
+    with caplog.at_level("INFO"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            v2_sequence(),
+            [Qubit()],
+            sweep(Parameter.DELAY, 0.05, 0.6, 1, expts=12),
+        )
+    (message,) = rounding_warnings(caplog)
+    assert "delay" in message and "readout0" in message
+
+
+def test_delay_on_cycle_grid(soc_v2, caplog):
+    cycle = soc_v2.cycles2us(1)
+    with caplog.at_level("INFO"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            v2_sequence(),
+            [Qubit()],
+            sweep(Parameter.DELAY, 10 * cycle, (10 + 20 * 11) * cycle, 1, 12),
+        )
+    assert rounding_warnings(caplog) == []
+
+
+def test_frequency_rounding_info(soc_v2_dynamic, caplog):
+    """Frequencies miss by ~100 Hz: logged, without a warning."""
+    with caplog.at_level("INFO"):
+        ExecuteSweepsV2(
+            soc_v2_dynamic,
+            Config(),
+            v2_sequence(),
+            [Qubit()],
+            sweep(Parameter.FREQUENCY, 497, 503, 1, expts=25),
+        )
+    assert rounding_warnings(caplog) == []
+    assert any(
+        "frequency" in r.getMessage() and r.levelname == "INFO" for r in caplog.records
+    )

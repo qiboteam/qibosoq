@@ -14,7 +14,7 @@ import qibosoq.configuration as qibosoq_cfg
 from qibosoq.components.base import Config, Parameter, Qubit, Sweeper
 from qibosoq.components.pulses import Element, Pulse, Rectangular
 from qibosoq.firmware import Firmware
-from qibosoq.programs.flux import FluxProgram, FluxProgramV2
+from qibosoq.programs.flux import FluxProgram, FluxProgramV2, delay_tag
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
 
@@ -213,6 +213,66 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         """Init function, stores sweepers before calling super.__init__."""
         self.sweepers = list(sweepers)
         super().__init__(soc, qpcfg, sequence, qubits, weights=weights)
+        self.check_rounding()
+
+    def check_rounding(self):
+        """Report the swept values that the tProc rounds away from the requested ones.
+
+        Durations and delays step by whole clock cycles, so their points can
+        drift from the requested ones by up to a cycle per step: they get a
+        warning. Frequencies miss by a few Hz to hundreds of Hz, which is only
+        logged. Must be called after compilation.
+        """
+        for sweeper in self.sweepers:
+            for par, idx, start, stop in zip(
+                sweeper.parameters, sweeper.indexes, sweeper.starts, sweeper.stops
+            ):
+                elem = self.sequence[idx]
+                name = getattr(elem, "name", f"element {idx}")
+                if par is Parameter.DURATION:
+                    actual = self.get_pulse_param(
+                        self.pulse_name(elem), "length", as_array=True
+                    )
+                    resolution = self.soccfg.cycles2us(1, gen_ch=elem.dac)
+                elif par is Parameter.DELAY:
+                    actual = self.get_time_param(delay_tag(idx), "t", as_array=True)
+                    resolution = self.soccfg.cycles2us(1)
+                elif par is Parameter.FREQUENCY:
+                    pulse = (
+                        self.pulse_name(elem)
+                        if isinstance(elem, Pulse)
+                        else self.readout_config_names[idx]
+                    )
+                    actual = self.get_pulse_param(pulse, "freq", as_array=True)
+                    resolution = None
+                else:
+                    continue
+                actual = np.ravel(actual)
+                if len(actual) != sweeper.expts:
+                    continue
+                deviation = np.abs(
+                    np.abs(actual) - np.linspace(start, stop, sweeper.expts)
+                ).max()
+                if resolution is None:
+                    logger.info(
+                        "Sweep of the frequency of %s: the points miss the requested "
+                        "ones by up to %.0f Hz.",
+                        name,
+                        deviation * 1e6,
+                    )
+                elif deviation > resolution / 2:
+                    logger.warning(
+                        "Sweep of the %s of %s: the tProc plays %.4f to %.4f us instead "
+                        "of %.4f to %.4f us. Its steps are whole cycles of %.3f ns, "
+                        "use steps that are a multiple of it.",
+                        "duration" if par is Parameter.DURATION else "delay",
+                        name,
+                        actual[0],
+                        actual[-1],
+                        start,
+                        stop,
+                        resolution * 1e3,
+                    )
 
     def validate(self, sweeper: Sweeper):
         """Raise if the sweeper requests an unsupported combination.
