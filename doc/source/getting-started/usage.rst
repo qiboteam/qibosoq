@@ -42,6 +42,9 @@ When it starts, the server loads the bitstream and detects the firmware from it:
 No configuration is needed for this, and the detected firmware is written in the log file.
 Clients can read the same information with :func:`qibosoq.client.get_firmware_config`.
 
+The warnings that qick and qibosoq log while running a program are written in the main log file and sent back to the client with the results.
+The client logs each of them as a warning of the ``qibosoq.client`` logger, prefixed by ``Board:``.
+
 To close the server you will need to find the PID of the process (present in the second line of the log file) and:
 
 .. code-block:: bash

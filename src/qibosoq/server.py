@@ -15,6 +15,7 @@ import qibosoq.configuration as cfg
 from qibosoq.components.base import Config, OperationCode, Parameter, Qubit, Sweeper
 from qibosoq.components.pulses import Element, Measurement, Shape
 from qibosoq.firmware import Firmware
+from qibosoq.log import collect_warnings
 from qibosoq.programs.pulse_sequence import ExecutePulseSequence, ExecutePulseSequenceV2
 from qibosoq.programs.sweepers import ExecuteSweeps, ExecuteSweepsV2
 
@@ -279,7 +280,12 @@ class ConnectionHandler(BaseRequestHandler):
 
         try:
             data = self.receive_command()
-            results = execute_program(data, self.server.qick_soc, self.server.firmware)
+            with collect_warnings() as warnings:
+                results = execute_program(
+                    data, self.server.qick_soc, self.server.firmware
+                )
+            if warnings:
+                results = {**results, "warnings": warnings}
         except Exception:  # pylint: disable=W0612,W0718
             logger.exception("")
             logger.error("Faling command: %s", data)

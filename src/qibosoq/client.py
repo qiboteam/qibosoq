@@ -1,6 +1,7 @@
 """Collection of helper functions for qibosoq clients."""
 
 import json
+import logging
 import re
 import socket
 from dataclasses import asdict
@@ -10,6 +11,8 @@ import numpy as np
 from qick import QickConfig
 
 from qibosoq.components.base import OperationCode, Parameter
+
+logger = logging.getLogger(__name__)
 
 
 class QibosoqError(RuntimeError):
@@ -61,6 +64,8 @@ def send_commands(server_commands: dict, host: str, port: int) -> dict:
             if re.search(buffer_overflow, results) is not None:
                 raise BufferLengthError(results)
             raise QibosoqError(results)
+        for message in results.pop("warnings", []):
+            logger.warning("Board: %s", message)
         return results
 
 
