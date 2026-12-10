@@ -31,9 +31,17 @@ The parameters attribute contains a list of parameter from :class:`qibosoq.compo
     * RELATIVE_PHASE
     * DELAY
     * BIAS
+    * DURATION (tProc v2 only)
 
-.. warning::
-    In the parameter class there is also a DURATION parameter, but this is not sweepable!
+On tProc v2, the sweeps run in the tProc when possible. The others are unrolled in software,
+with one program for each point, and the results keep the same shape. These are:
+    * durations of readouts and of pulses that are not rectangular
+    * amplitudes and durations of flux pulses that are not rectangular
+    * biases of qubits that also play a flux pulse that is not rectangular
+    * frequencies of readouts configured by PYNQ (e.g. ``axis_readout_v2``)
+
+A duration sweep does not move the following elements, since their ``start_delay`` counts
+from the start of the previous element. To move them, sweep their DELAY in the same sweeper.
 
 The indexes attribute refers to the index of the pulse to sweep in the ``sequence`` list (or, for BIAS sweepers, the index of the qubit in the ``qubit`` list).
 
