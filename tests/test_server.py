@@ -484,3 +484,45 @@ def test_handler_passes_firmware(mocker, soc):
     handler.handle()
 
     execute.assert_called_once_with({"x": 1}, soc, handler.server.firmware)
+
+
+def test_execute_program_v2_software_sweep(mocker):
+    """A static readout frequency is swept by running one program per point."""
+    soc = qick.QickConfig(
+        str(pathlib.Path(__file__).parent / "qick_config_v2_standard.json")
+    )
+    perform = mocker.patch(
+        "qibosoq.programs.base.BaseProgramV2.perform_experiment",
+        return_value=([[1.0]], [[2.0]]),
+    )
+    commands = {
+        "operation_code": 3,
+        "cfg": {"reps": 10},
+        "sequence": [
+            {
+                "shape": "rectangular",
+                "frequency": 100,
+                "amplitude": 0.05,
+                "relative_phase": 0,
+                "start_delay": 0,
+                "duration": 0.04,
+                "name": "readout_pulse",
+                "type": "readout",
+                "dac": 6,
+                "adc": 0,
+            },
+        ],
+        "qubits": [{"bias": 0.0, "dac": None}],
+        "sweepers": [
+            {
+                "expts": 3,
+                "parameters": [Parameter.FREQUENCY],
+                "starts": [90],
+                "stops": [110],
+                "indexes": [0],
+            },
+        ],
+    }
+    result = execute_program(commands, soc, Firmware.from_soccfg(soc))
+    assert perform.call_count == 3
+    assert result == {"i": [[[1.0, 1.0, 1.0]]], "q": [[[2.0, 2.0, 2.0]]]}

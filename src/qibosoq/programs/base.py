@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 from qick import QickProgram, QickSoc
-from qick.asm_v2 import AveragerProgramV2, QickSweep1D
+from qick.asm_v2 import AveragerProgramV2, QickParam, QickSweep1D
 
 import qibosoq.configuration as qibosoq_cfg
 from qibosoq.components.base import Config, Qubit
@@ -53,6 +53,17 @@ def check_not_mux(firmware: Firmware, pulse: Pulse):
 def mux_centre(freqs: List[float]) -> float:
     """Return the mixer frequency centring the tones of a mux generator (MHz)."""
     return (min(freqs) + max(freqs)) / 2
+
+
+def param_extremes(param) -> Tuple[float, float]:
+    """Return the smallest and largest values of a (possibly swept) parameter."""
+    if not isinstance(param, QickParam):
+        return float(param), float(param)
+    spans = list(param.spans.values())
+    return (
+        param.start + sum(min(span, 0) for span in spans),
+        param.start + sum(max(span, 0) for span in spans),
+    )
 
 
 def resample_envelope(values, n_samples: int) -> np.ndarray:
@@ -868,7 +879,9 @@ class BaseProgramV2(AveragerProgramV2):
         self.trigger(ros=adcs, t=self.ro_time_of_flight)
         self.pulse(ch=group[0].dac, name=self.mux_group_pulses[group_idx], t=0)
 
-    def add_pulse_to_register(self, pulse: Pulse, freq=None, gain=None, phase=None):
+    def add_pulse_to_register(
+        self, pulse: Pulse, freq=None, gain=None, phase=None, length=None
+    ):
         """Register a drive pulse definition in the v2 pulse library.
 
         In v2 all durations/sigmas are in µs; phase is in degrees; gain is 0–1.
@@ -876,6 +889,8 @@ class BaseProgramV2(AveragerProgramV2):
 
         Optional freq/gain/phase override the pulse's own values; pass
         QickSweep1D objects here to register a pulse with a swept parameter.
+        A ``length`` override is only taken by rectangular pulses, the
+        envelope of the others depends on their duration.
         """
         gen_ch = pulse.dac
         # envelope samples are limited to maxv * maxv_scale (0.9 on int4 gens)
@@ -955,7 +970,7 @@ class BaseProgramV2(AveragerProgramV2):
                 ch=gen_ch,
                 name=pulse_name,
                 style="const",
-                length=pulse.duration,
+                length=pulse.duration if length is None else length,
                 **common,
             )
         elif isinstance(pulse, FlatTop):

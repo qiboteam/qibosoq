@@ -16,7 +16,7 @@ from qibosoq.components.base import Config, OperationCode, Parameter, Qubit, Swe
 from qibosoq.components.pulses import Element, Measurement, Shape
 from qibosoq.firmware import Firmware
 from qibosoq.programs.pulse_sequence import ExecutePulseSequence, ExecutePulseSequenceV2
-from qibosoq.programs.sweepers import ExecuteSweeps, ExecuteSweepsV2
+from qibosoq.programs.sweepers import ExecuteSweeps, execute_sweeps_v2
 
 logger = logging.getLogger(cfg.MAIN_LOGGER_NAME)
 qick_logger = logging.getLogger(cfg.PROGRAM_LOGGER_NAME)
@@ -116,6 +116,13 @@ def validate_sweeps_payload(data: dict) -> List[Dict]:
     return sweepers
 
 
+def log_program(program):
+    """Log the assembly of a program in a new qick log file."""
+    asm_prog = program.asm()
+    qick_logger.handlers[0].doRollover()  # type: ignore
+    qick_logger.info(asm_prog)
+
+
 def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
     """Create and execute qick programs.
 
@@ -205,8 +212,18 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
             data["cfg"]["rounds"] = data["cfg"]["reps"]
             data["cfg"]["reps"] = 1
         elif opcode is OperationCode.EXECUTE_SWEEPS:
-            programcls = ExecuteSweepsV2
-            args = load_sweeps(validate_sweeps_payload(data))
+            # sweeps the tProc cannot run need several programs
+            toti, totq = execute_sweeps_v2(
+                qick_soc,
+                Config(**data["cfg"]),
+                load_elements(data["sequence"]),
+                [Qubit(**qubit) for qubit in data["qubits"]],
+                *load_sweeps(validate_sweeps_payload(data)),
+                weights=weights,
+                average=data["cfg"].get("average", True),
+                prepare=log_program,
+            )
+            return {"i": toti, "q": totq}
         else:
             raise NotImplementedError(
                 f"Operation code {data['operation_code']} not supported"
@@ -217,13 +234,9 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
             Config(**data["cfg"]),
             load_elements(data["sequence"]),
             [Qubit(**qubit) for qubit in data["qubits"]],
-            *args,
             weights=weights,
         )
-
-        asm_prog = program.asm()
-        qick_logger.handlers[0].doRollover()  # type: ignore
-        qick_logger.info(asm_prog)
+        log_program(program)
 
         if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
             # rounds reruns the (reps=1) program in software and averages the
