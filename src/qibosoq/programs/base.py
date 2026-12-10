@@ -81,6 +81,21 @@ def resample_envelope(values, n_samples: int) -> np.ndarray:
     return np.interp(new_times, old_times, values)
 
 
+def join_rounds(rounds: List[Tuple[list, list]]) -> Tuple[list, list]:
+    """Join the single shots (i, q) of several rounds, along the shots axis.
+
+    The shots are the last axis of the values of each readout channel.
+    """
+    joined = tuple(
+        [
+            np.concatenate([values[part][ch] for values in rounds], axis=-1).tolist()
+            for ch in range(len(rounds[0][part]))
+        ]
+        for part in range(2)
+    )
+    return joined[0], joined[1]
+
+
 class BaseProgram(QickProgram):
     """Abstract class for QickPrograms."""
 
@@ -117,6 +132,7 @@ class BaseProgram(QickProgram):
 
         # Convert delays into generic clock cycles
         self.relax_delay = self.us2cycles(qpcfg.relaxation_time)
+        self.rounds = qpcfg.rounds
         self.syncdelay = self.us2cycles(0)
         self.wait_initialize = self.us2cycles(2.0)
 
@@ -333,23 +349,34 @@ class BaseProgram(QickProgram):
 
         reads = self.readouts_per_experiment if self.is_mux else None
 
+        if not average:
+            # qick keeps the shots of the last round only: one round per acquire
+            rounds = self.rounds
+            self.rounds = 1
+            shots = []
+            try:
+                for _ in range(rounds):
+                    self.acquire(  # pylint: disable=E1123,E1120
+                        soc, progress=False, readouts_per_experiment=reads
+                    )
+                    shots.append(self.collect_shots())
+            finally:
+                self.rounds = rounds
+            return list(join_rounds(shots))
+
         _ = self.acquire(  # pylint: disable=E1123,E1120
             soc,
             progress=False,
             readouts_per_experiment=reads,
         )
-        if average:
-            rounds_buf = self.rounds_buf
-            avg = [
-                np.moveaxis(
-                    np.mean([round_d[i] for round_d in rounds_buf], axis=0), -1, 0
-                ).tolist()
-                for i in range(len(self.ro_chs))
-            ]
-            return [list(x) for x in zip(*avg)]
-
-        # super().acquire function fill buffers used in collect_shots
-        return list(self.collect_shots()[-2:])
+        rounds_buf = self.rounds_buf
+        avg = [
+            np.moveaxis(
+                np.mean([round_d[i] for round_d in rounds_buf], axis=0), -1, 0
+            ).tolist()
+            for i in range(len(self.ro_chs))
+        ]
+        return [list(x) for x in zip(*avg)]
 
     def collect_shots(self) -> Tuple[List, List]:
         """Read the internal buffers and returns single shots (i,q)."""
@@ -1097,10 +1124,15 @@ class BaseProgramV2(AveragerProgramV2):
         if self.readouts_per_experiment == 0:
             raise RuntimeError("At least an acquisition is required.")
 
-        buf = self.acquire(soc, rounds=self.rounds, progress=False)
-
         if not average:
-            return self.collect_shots()
+            # qick keeps the shots of the last round only: one round per acquire
+            shots = []
+            for _ in range(self.rounds):
+                self.acquire(soc, rounds=1, progress=False)
+                shots.append(self.collect_shots())
+            return join_rounds(shots)
+
+        buf = self.acquire(soc, rounds=self.rounds, progress=False)
 
         # buf: list of arrays (one per readout channel).
         # Each array has shape (...sweep_dims..., 2) where [..., 0]=I, [..., 1]=Q.

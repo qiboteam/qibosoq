@@ -278,3 +278,41 @@ def test_get_firmware_config_error(mocker):
 
     with pytest.raises(QibosoqError):
         get_firmware_config("0.0.0.0", 1000)
+
+
+def test_connect_reports_server_warnings(mocker, server_commands, caplog):
+    global recv_result
+    recv_result = {
+        "i": [[[1, 2, 3]]],
+        "q": [[[1, 2, 3]]],
+        "warnings": ["qick.asm_v2: Envelope length 3 is odd", "rounded sweep"],
+    }
+    mocker.patch("socket.socket.connect", new_callable=lambda: mock_connect)
+    mocker.patch("socket.socket.send", new_callable=lambda: mock_send)
+    mocker.patch("socket.socket.recv", new_callable=lambda: mock_recv_with_result)
+
+    with caplog.at_level("WARNING", logger="qibosoq"):
+        results = connect(convert_commands(server_commands), "0.0.0.0", 1000)
+
+    assert results == ([[[1, 2, 3]]], [[[1, 2, 3]]])
+    reported = [(r.name, r.levelname, r.getMessage()) for r in caplog.records]
+    assert reported == [
+        ("qibosoq.client", "WARNING", "Board: qick.asm_v2: Envelope length 3 is odd"),
+        ("qibosoq.client", "WARNING", "Board: rounded sweep"),
+    ]
+
+
+def test_get_firmware_config_drops_warnings(mocker, caplog):
+    global recv_result
+    file = pathlib.Path(__file__).parent / "qick_config_v2_standard.json"
+    config = json.loads(file.read_text())
+    recv_result = {**config, "warnings": ["qick: something"]}
+    mocker.patch("socket.socket.connect", new_callable=lambda: mock_connect)
+    mocker.patch("socket.socket.send", new_callable=lambda: mock_send)
+    mocker.patch("socket.socket.recv", new_callable=lambda: mock_recv_with_result)
+
+    with caplog.at_level("WARNING", logger="qibosoq"):
+        soccfg = get_firmware_config("0.0.0.0", 1000)
+
+    assert soccfg.get_cfg() == config
+    assert "Board: qick: something" in caplog.text

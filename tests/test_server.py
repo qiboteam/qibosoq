@@ -1,5 +1,6 @@
 import importlib
 import json
+import logging
 import pathlib
 import sys
 import types
@@ -484,6 +485,49 @@ def test_handler_passes_firmware(mocker, soc):
     handler.handle()
 
     execute.assert_called_once_with({"x": 1}, soc, handler.server.firmware)
+
+
+def _handle(mocker, soc, execute):
+    mocker.patch.object(server, "execute_program", side_effect=execute)
+    handler = server.ConnectionHandler.__new__(server.ConnectionHandler)
+    handler.server = mocker.Mock(qick_soc=soc, firmware=Firmware.from_soccfg(soc))
+    handler.request = mocker.Mock()
+    mocker.patch.object(handler, "receive_command", return_value={"x": 1})
+    handler.handle()
+    return json.loads(handler.request.sendall.call_args.args[0])
+
+
+def test_handler_sends_back_warnings(mocker, soc):
+    """Warnings of qick and qibosoq during the execution reach the client."""
+
+    def execute(*_):
+        logging.getLogger("qick.qick_asm").warning("crosstalk from %d MHz", 6000)
+        server.logger.warning("rounded sweep")
+        return {"i": [1], "q": [2]}
+
+    sent = _handle(mocker, soc, execute)
+    assert sent == {
+        "i": [1],
+        "q": [2],
+        "warnings": ["qick.qick_asm: crosstalk from 6000 MHz", "rounded sweep"],
+    }
+
+
+def test_handler_without_warnings(mocker, soc):
+    sent = _handle(mocker, soc, lambda *_: {"i": [1], "q": [2]})
+    assert sent == {"i": [1], "q": [2]}
+
+
+def test_handler_does_not_change_the_firmware_config(mocker, soc):
+    config = {"gens": []}
+
+    def execute(*_):
+        logging.getLogger("qick").warning("something")
+        return config
+
+    sent = _handle(mocker, soc, execute)
+    assert sent == {"gens": [], "warnings": ["qick: something"]}
+    assert config == {"gens": []}
 
 
 def test_execute_program_v2_software_sweep(mocker):
