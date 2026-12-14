@@ -55,6 +55,12 @@ class Config:
         ...
         freq N:  M shots
     """
+    feedback_latency: float = 0.2
+    """ASMv2: Time (us) from the end of a readout to its result reaching the tProc.
+
+    A conditional reads the result of its measurement this long after the end
+    of the acquisition window. Reading it earlier gives the previous result.
+    """
     soft_avgs: int = 1
     """Deprecated alias of ``rounds``, used only when ``rounds`` is left at 1."""
 

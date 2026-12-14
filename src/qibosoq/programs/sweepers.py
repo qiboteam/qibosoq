@@ -3,7 +3,7 @@
 import itertools
 import logging
 from dataclasses import replace
-from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from qick import NDAveragerProgram, QickSoc
@@ -12,7 +12,14 @@ from qick.averager_program import QickSweep, merge_sweeps
 
 import qibosoq.configuration as qibosoq_cfg
 from qibosoq.components.base import Config, Parameter, Qubit, Sweeper
-from qibosoq.components.pulses import Element, Pulse, Rectangular
+from qibosoq.components.pulses import (
+    Conditional,
+    Element,
+    Pulse,
+    Rectangular,
+    SequenceItem,
+    flatten_sequence,
+)
 from qibosoq.firmware import Firmware
 from qibosoq.programs.flux import FluxProgram, FluxProgramV2, delay_tag
 
@@ -205,7 +212,7 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         self,
         soc: QickSoc,
         qpcfg: Config,
-        sequence: List[Element],
+        sequence: Sequence[SequenceItem],
         qubits: List[Qubit],
         *sweepers: Sweeper,
         weights: Optional[Dict[int, np.ndarray]] = None,
@@ -287,6 +294,10 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
                     raise ValueError(f"Bias swept qubit had incomplete values: {qubit}")
                 continue
             target = self.sequence[jdx]
+            if id(target) in self.conditionals:
+                raise NotImplementedError(
+                    "Sweepers on conditional elements are not implemented."
+                )
             if target.type == "flux":
                 if par in (Parameter.FREQUENCY, Parameter.RELATIVE_PHASE):
                     raise NotImplementedError(
@@ -459,7 +470,7 @@ def is_software_sweeper(
 
 
 def set_sweeper_point(
-    sweeper: Sweeper, point: int, sequence: List[Element], qubits: List[Qubit]
+    sweeper: Sweeper, point: int, sequence: List[SequenceItem], qubits: List[Qubit]
 ):
     """Set the values of the ``point``-th step of ``sweeper`` in place.
 
@@ -478,7 +489,7 @@ def set_sweeper_point(
 def execute_sweeps_v2(
     soc: QickSoc,
     qpcfg: Config,
-    sequence: List[Element],
+    sequence: List[SequenceItem],
     qubits: List[Qubit],
     *sweepers: Sweeper,
     weights: Optional[Dict[int, np.ndarray]] = None,
@@ -497,10 +508,17 @@ def execute_sweeps_v2(
         (toti, totq), as ExecuteSweepsV2.perform_experiment.
     """
     firmware = Firmware.from_soccfg(soc)
+    for sweeper in sweepers:
+        for par, jdx in zip(sweeper.parameters, sweeper.indexes):
+            if par is not Parameter.BIAS and isinstance(sequence[jdx], Conditional):
+                raise NotImplementedError(
+                    "Sweepers on conditional elements are not implemented."
+                )
+    elements, _ = flatten_sequence(sequence)
     software = [
         idx
         for idx, sweeper in enumerate(sweepers)
-        if is_software_sweeper(firmware, sequence, qubits, sweeper)
+        if is_software_sweeper(firmware, elements, qubits, sweeper)
     ]
     hardware = [idx for idx in range(len(sweepers)) if idx not in software]
     for idx in software:

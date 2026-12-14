@@ -106,6 +106,7 @@ def targ_server_commands():
             "final_wait": 0,
             "initial_delay": 1,
             "reps_innermost": False,
+            "feedback_latency": 0.2,
             "soft_avgs": 1,
         },
         "sequence": [
