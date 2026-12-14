@@ -298,6 +298,18 @@ def test_feedback_latency_moves_the_branches():
     assert early != late
 
 
+def wait_line(asm):
+    return next(line.strip() for line in asm.splitlines() if "WAIT" in line)
+
+
+def test_other_readouts_do_not_delay_the_decision():
+    """A longer readout playing at the same time must not move the decision."""
+    long_readout = pulse("long", "readout", dac=6, adc=1, duration=2.0)
+    alone = program([reset()]).asm()
+    together = program([long_readout, reset()]).asm()
+    assert wait_line(together) == wait_line(alone)
+
+
 # --- sweeps ---
 
 

@@ -29,17 +29,18 @@ from qibosoq.firmware import Firmware
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
 
-READOUT_PHASE_SIGN = -1
+READOUT_PHASE_SIGN = 1
 """Sign of the readout phase that rotates the acquired values by ``+phase``.
 
-The down-conversion multiplies the signal by the conjugate of the DDS, so a
-readout phase ``-angle`` rotates the acquired values by ``+angle``. To be checked
-on hardware: the results of a conditional depend on it, and the values it
-returns are rotated back with the same convention.
+Measured on a ZCU216 (dynamic readout): a readout phase ``+angle`` rotates the
+acquired values by ``+angle``.
 """
 
-FEEDBACK_SLACK = 0.05
-"""Time (us) for the tProc to read a result and branch, before playing a branch."""
+FEEDBACK_SLACK = 0.2
+"""Time (us) for the tProc to read a result and branch, before playing a branch.
+
+Measured on a ZCU216: with 0.05 us the next pulses are played late.
+"""
 
 THRESHOLD_REGISTER = "conditional_threshold"
 """tProc register holding the raw threshold of a conditional."""
@@ -1014,6 +1015,8 @@ class BaseProgramV2(AveragerProgramV2):
         The tProc waits for the result (``feedback_latency`` after the end of
         the acquisition), reads it and jumps. The branches start after it, at
         the same time, and the reference time moves past the longest one.
+        Only the measurement sets these times: other readouts or pulses
+        playing at the same time do not delay the decision.
         """
         measurement = conditional.measurement
         idx = self.element_index[id(measurement)]
@@ -1021,14 +1024,15 @@ class BaseProgramV2(AveragerProgramV2):
             measurement.adc, conditional.threshold
         )
         one, zero, length = conditional.schedule()
+        result = self.ro_time_of_flight + measurement.duration + self.feedback_latency
         for rep in range(conditional.repeat):
             if rep == 0:
                 self.send_readout_config(measurement)
             self.trigger(ros=[measurement.adc], t=self.ro_time_of_flight)
             if isinstance(measurement, Pulse):
                 self.pulse(ch=measurement.dac, name=self.pulse_name(measurement), t=0)
-            self.wait_auto(self.feedback_latency)
-            self.delay_auto(self.feedback_latency + FEEDBACK_SLACK)
+            self.wait(result)
+            self.delay(result + FEEDBACK_SLACK)
             self.write_reg(THRESHOLD_REGISTER, threshold)
             zero_label = f"conditional_{idx}_{rep}_zero"
             end_label = f"conditional_{idx}_{rep}_end"
