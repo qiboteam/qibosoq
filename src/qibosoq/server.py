@@ -6,14 +6,21 @@ import os
 import socket
 import traceback
 from socketserver import BaseRequestHandler, TCPServer
-from typing import Dict, List
+from typing import Dict, List, cast
 
 import numpy as np
 from qick import QickSoc
 
 import qibosoq.configuration as cfg
 from qibosoq.components.base import Config, OperationCode, Parameter, Qubit, Sweeper
-from qibosoq.components.pulses import Element, Measurement, Shape
+from qibosoq.components.pulses import (
+    Conditional,
+    Element,
+    Measurement,
+    Pulse,
+    SequenceItem,
+    Shape,
+)
 from qibosoq.firmware import Firmware
 from qibosoq.log import collect_warnings
 from qibosoq.programs.pulse_sequence import ExecutePulseSequence, ExecutePulseSequenceV2
@@ -24,16 +31,35 @@ qick_logger = logging.getLogger(cfg.PROGRAM_LOGGER_NAME)
 MUX4_PHASE_BITS = 32
 
 
-def load_elements(list_sequence: List[Dict]) -> List[Element]:
+def load_pulse(element: Dict) -> Pulse:
+    """Convert a pulse in dict form to its object."""
+    return Shape[element["shape"].upper()].value(**element)
+
+
+def load_element(element: Dict) -> Element:
+    """Convert a pulse or a measurement in dict form to its object."""
+    if "amplitude" in element:  # if element is a pulse
+        return load_pulse(element)
+    return Measurement(**element)
+
+
+def load_elements(list_sequence: List[Dict]) -> List[SequenceItem]:
     """Convert a list of elements in dict form to a list of Pulse objects."""
-    obj_sequence = []
+    obj_sequence: List[SequenceItem] = []
     for element in list_sequence:
-        if "amplitude" in element:  # if element is a pulse
-            cls = Shape[element["shape"].upper()].value
-            converted_pulse = cls(**element)
-            obj_sequence.append(converted_pulse)
-        else:  # if element is a measurement
-            obj_sequence.append(Measurement(**element))
+        if element.get("type") == "conditional":
+            obj_sequence.append(
+                Conditional(
+                    measurement=load_element(element["measurement"]),
+                    threshold=element["threshold"],
+                    angle=element.get("angle", 0.0),
+                    if_one=[load_pulse(p) for p in element.get("if_one", [])],
+                    if_zero=[load_pulse(p) for p in element.get("if_zero", [])],
+                    repeat=element.get("repeat", 1),
+                )
+            )
+        else:
+            obj_sequence.append(load_element(element))
     return obj_sequence
 
 
@@ -146,6 +172,8 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
     if firmware.tproc_version == 1:
         if weights:
             raise NotImplementedError("Weighted readouts need a tProc v2 firmware.")
+        if any(elem.get("type") == "conditional" for elem in data["sequence"]):
+            raise NotImplementedError("Conditionals need a tProc v2 firmware.")
         if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE:
             programcls = ExecutePulseSequence
         elif opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
@@ -172,7 +200,8 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
         program = programcls(
             qick_soc,
             Config(**data["cfg"]),
-            load_elements(data["sequence"]),
+            # conditionals were rejected above
+            cast(List[Element], load_elements(data["sequence"])),
             [Qubit(**qubit) for qubit in data["qubits"]],
             *args,
         )

@@ -3,7 +3,7 @@
 import logging
 from abc import abstractmethod
 from dataclasses import asdict
-from typing import Dict, List, Optional, Set, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 from qick import QickProgram, QickSoc
@@ -13,6 +13,7 @@ import qibosoq.configuration as qibosoq_cfg
 from qibosoq.components.base import Config, Qubit
 from qibosoq.components.pulses import (
     Arbitrary,
+    Conditional,
     Drag,
     Element,
     FlatTop,
@@ -21,10 +22,28 @@ from qibosoq.components.pulses import (
     Measurement,
     Pulse,
     Rectangular,
+    SequenceItem,
+    flatten_sequence,
 )
 from qibosoq.firmware import Firmware
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
+
+READOUT_PHASE_SIGN = 1
+"""Sign of the readout phase that rotates the acquired values by ``+phase``.
+
+Measured on a ZCU216 (dynamic readout): a readout phase ``+angle`` rotates the
+acquired values by ``+angle``.
+"""
+
+FEEDBACK_SLACK = 0.2
+"""Time (us) for the tProc to read a result and branch, before playing a branch.
+
+Measured on a ZCU216: with 0.05 us the next pulses are played late.
+"""
+
+THRESHOLD_REGISTER = "conditional_threshold"
+"""tProc register holding the raw threshold of a conditional."""
 
 MAX_WEIGHT = 2**15 - 2
 """Largest weight of a weighted buffer, which qick uses as weight 1."""
@@ -514,7 +533,7 @@ class BaseProgramV2(AveragerProgramV2):
         self,
         soc: QickSoc,
         qpcfg: Config,
-        sequence: List[Element],
+        sequence: Sequence[SequenceItem],
         qubits: List[Qubit],
         *,
         weights: Optional[Dict[int, np.ndarray]] = None,
@@ -528,9 +547,22 @@ class BaseProgramV2(AveragerProgramV2):
         self.soc = soc
         self.soccfg = soc  # this is used by qick
         self.firmware = Firmware.from_soccfg(soc)
-        self.sequence = sequence
-        self.pulse_sequence = [elem for elem in sequence if isinstance(elem, Pulse)]
-        self.element_index = {id(elem): idx for idx, elem in enumerate(sequence)}
+        # the pulses of the conditional branches come after the played elements
+        self.sequence, self.conditionals = flatten_sequence(sequence)
+        self.played = len(sequence)
+        for elem in self.sequence:
+            if elem.start_delay < 0:
+                raise ValueError(
+                    f"Negative start_delay ({elem.start_delay} us) of {elem.type} "
+                    "element: tProc v2 programs cannot go back in time."
+                )
+        for conditional in self.conditionals.values():
+            self.validate_conditional(conditional)
+        self.feedback_latency = qpcfg.feedback_latency
+        self.pulse_sequence = [
+            elem for elem in self.sequence if isinstance(elem, Pulse)
+        ]
+        self.element_index = {id(elem): idx for idx, elem in enumerate(self.sequence)}
         self.qubits = qubits
         self.weights = weights or {}
         # ro_time_of_flight is given in tProc ticks, v2 schedules in us
@@ -539,7 +571,9 @@ class BaseProgramV2(AveragerProgramV2):
 
         self.readouts_per_experiment = len(
             [elem for elem in self.sequence if elem.type == "readout"]
-        )
+        ) + sum(c.repeat - 1 for c in self.conditionals.values())
+        # {adc: rotation of each of its reads}, for the conditional measurements
+        self.read_rotations = self.conditional_rotations()
 
         self.pulses_registered = False
         # {envelope definition: envelope name}, see envelope_name
@@ -588,6 +622,101 @@ class BaseProgramV2(AveragerProgramV2):
         ``envelope_name`` instead.
         """
         return f"{pulse.name}_{self.element_index[id(pulse)]}"
+
+    def validate_conditional(self, conditional: Conditional):
+        """Raise if a conditional cannot be played."""
+        measurement = conditional.measurement
+        if conditional.repeat < 1:
+            raise ValueError("A conditional must repeat at least once.")
+        if measurement.type != "readout" or measurement.adc is None:
+            raise ValueError("The measurement of a conditional must be a readout.")
+        if any(p.type != "drive" for p in conditional.if_one + conditional.if_zero):
+            raise ValueError("Conditionals can only play drive pulses.")
+        if self.is_mux_gen(measurement.dac):
+            raise NotImplementedError("Conditionals on multiplexed readouts.")
+        if self.is_static_readout(measurement.adc):
+            raise NotImplementedError(
+                "Conditionals need a readout configured by the tProc, "
+                f"readout {measurement.adc} is configured by PYNQ."
+            )
+        if self.soccfg["readouts"][measurement.adc].get("tproc_ch") is None:
+            raise NotImplementedError(
+                f"Readout {measurement.adc} is not connected to the tProc."
+            )
+
+    def conditional_rotations(self) -> Dict[int, np.ndarray]:
+        """Return the rotation back of each read of the ADCs with a conditional.
+
+        The measurement of a conditional is acquired rotated by its angle.
+        """
+        angles: Dict[int, List[float]] = {}
+        for elem in self.sequence[: self.played]:
+            if elem.type != "readout" or elem.adc is None:
+                continue
+            conditional = self.conditionals.get(id(elem))
+            if conditional is None:
+                angles.setdefault(elem.adc, []).append(0.0)
+            else:
+                angles.setdefault(elem.adc, []).extend(
+                    [conditional.angle] * conditional.repeat
+                )
+        return {
+            adc: np.exp(-1j * np.array(values))
+            for adc, values in angles.items()
+            if any(values)
+        }
+
+    def rotate_back(self, ch: int, data: np.ndarray, reads_axis: int) -> np.ndarray:
+        """Undo the rotation of the conditional measurements in (..., 2) I/Q values."""
+        if ch not in self.read_rotations:
+            return data
+        # the I/Q axis is the last one, the others are those of the values
+        shape = [1] * (data.ndim - 1)
+        shape[reads_axis % data.ndim] = -1
+        values = np.asarray(data, dtype=float) @ np.array([1, 1j])
+        values = values * self.read_rotations[ch].reshape(shape)
+        return np.stack([values.real, values.imag], axis=-1)
+
+    def raw_value(self, ch: int, value: complex) -> Tuple[float, float]:
+        """Return the raw (I, Q) sums that are returned as ``value``.
+
+        It inverts the normalization of the results (offset, readout length and
+        weighted buffer), before any rotation back. The tProc reads these sums.
+        """
+        length = self.ro_chs[ch]["length"]
+        offset = self._ro_offset(ch, self.ro_chs[ch].get("ro_config"))
+        if not self.firmware.readouts[ch].has_weights:
+            raw = length * (value + offset * (1 + 1j))
+        else:
+            weights = self.ro_chs[ch].get("weights")
+            weight = 1.0 + 0j
+            if weights is not None:
+                weight = complex(
+                    ((weights[:, 0] + 1j * weights[:, 1]) / MAX_WEIGHT).mean()
+                )
+            raw = length * WEIGHTED_BUFFER_GAIN * (value + weight * offset * (1 + 1j))
+        return raw.real, raw.imag
+
+    def feedback_test(self, ch: int, threshold: float) -> Tuple[str, int, str]:
+        """Return the component, raw threshold and test of read_and_jump.
+
+        The test is true, and the program jumps to the zero branch, when the
+        returned value would not be above ``threshold`` along I. The raw sums
+        depend linearly on the returned value: only one component depends on
+        its real part (the weighted buffer swaps I and Q).
+        """
+        origin = complex(*self.raw_value(ch, 0j))
+        slope = complex(*self.raw_value(ch, 1 + 0j)) - origin
+        if abs(slope.imag) < abs(slope.real):
+            component, coefficient, intercept = "I", slope.real, origin.real
+        else:
+            component, coefficient, intercept = "Q", slope.imag, origin.imag
+        raw = coefficient * threshold + intercept
+        if coefficient > 0:
+            # one when the sum is > raw
+            return component, int(np.floor(raw)) + 1, "<"
+        # one when the sum is < raw
+        return component, int(np.ceil(raw)), ">="
 
     def envelope_name(self, base: str, definition: str) -> Tuple[str, bool]:
         """Return the envelope name for a definition, and whether it is new.
@@ -639,6 +768,9 @@ class BaseProgramV2(AveragerProgramV2):
                 return self.ro_time_of_flight
             gap += delay
             elem = self.sequence[prev - 1]
+            if id(elem) in self.conditionals:
+                # a conditional waits for the end of every acquisition
+                return 0.0
             if elem.type == "readout" and elem.adc == adc:
                 end = self.ro_time_of_flight + elem.duration - gap
                 return min(max(end, 0.0), self.ro_time_of_flight)
@@ -768,7 +900,14 @@ class BaseProgramV2(AveragerProgramV2):
                 else:
                     self.declare_gen(ro_gen_ch, nqz=zone)
 
-            key: tuple = (adc_ch, ro_gen_ch, readout.frequency)
+            # a conditional rotates its measurement to threshold along I
+            phase: Dict[str, float] = {}
+            conditional = self.conditionals.get(id(readout))
+            if conditional is not None and conditional.angle != 0:
+                phase["phase"] = READOUT_PHASE_SIGN * float(
+                    np.degrees(conditional.angle)
+                )
+            key: tuple = (adc_ch, ro_gen_ch, readout.frequency, phase.get("phase"))
             if idx in self.ro_freq_sweeps:
                 key = ("sweep", idx)
             if key not in configs:
@@ -778,6 +917,7 @@ class BaseProgramV2(AveragerProgramV2):
                     name=configs[key],
                     freq=self.ro_freq_sweeps.get(idx, readout.frequency),
                     gen_ch=ro_gen_ch,
+                    **phase,
                 )
             self.readout_config_names[idx] = configs[key]
             # sorting by ADC keeps the sequence order of each ADC's readouts
@@ -874,6 +1014,54 @@ class BaseProgramV2(AveragerProgramV2):
         self.trigger(ros=[readout.adc], t=self.ro_time_of_flight)
         if isinstance(readout, Pulse):
             self.pulse(ch=readout.dac, name=self.pulse_name(readout), t=0)
+
+    def execute_conditional(self, conditional: Conditional):
+        """Measure, then play the branch of the result, ``repeat`` times.
+
+        The tProc waits for the result (``feedback_latency`` after the end of
+        the acquisition), reads it and jumps. The branches start after it, at
+        the same time, and the reference time moves past the longest one.
+        Only the measurement sets these times: other readouts or pulses
+        playing at the same time do not delay the decision.
+        """
+        measurement = conditional.measurement
+        idx = self.element_index[id(measurement)]
+        component, threshold, test = self.feedback_test(
+            measurement.adc, conditional.threshold
+        )
+        one, zero, length = conditional.schedule()
+        result = self.ro_time_of_flight + measurement.duration + self.feedback_latency
+        for rep in range(conditional.repeat):
+            if rep == 0:
+                self.send_readout_config(measurement)
+            self.trigger(ros=[measurement.adc], t=self.ro_time_of_flight)
+            if isinstance(measurement, Pulse):
+                self.pulse(ch=measurement.dac, name=self.pulse_name(measurement), t=0)
+            self.wait(result)
+            self.delay(result + FEEDBACK_SLACK)
+            self.write_reg(THRESHOLD_REGISTER, threshold)
+            zero_label = f"conditional_{idx}_{rep}_zero"
+            end_label = f"conditional_{idx}_{rep}_end"
+            self.read_and_jump(
+                ro_ch=measurement.adc,
+                component=component,
+                threshold=THRESHOLD_REGISTER,
+                test=test,
+                label=zero_label,
+            )
+            for start, pulse in zip(one, conditional.if_one):
+                self.pulse(ch=pulse.dac, name=self.pulse_name(pulse), t=start)
+            self.jump(end_label)
+            self.label(zero_label)
+            for start, pulse in zip(zero, conditional.if_zero):
+                self.pulse(ch=pulse.dac, name=self.pulse_name(pulse), t=start)
+            self.label(end_label)
+            self.delay(length)
+
+    def register_conditionals(self):
+        """Declare the register of the thresholds, if there is a conditional."""
+        if self.conditionals:
+            self.add_reg(THRESHOLD_REGISTER)
 
     def register_mux_readout_groups(self):
         """Register one mux pulse per readout group, enabling the group tones."""
@@ -1139,6 +1327,8 @@ class BaseProgramV2(AveragerProgramV2):
         toti, totq = [], []
         for data, ch in zip(buf, self.ro_chs):
             data = self.correct_weighted(ch, np.array(data))
+            # (reads, *sweeps, 2)
+            data = self.rotate_back(ch, data, reads_axis=0)
             toti.append(data[..., 0].tolist())
             totq.append(data[..., 1].tolist())
         return toti, totq
@@ -1155,6 +1345,7 @@ class BaseProgramV2(AveragerProgramV2):
             if not ro["edge_counting"]:
                 shots = shots / ro["length"] - self._ro_offset(ch, ro.get("ro_config"))
                 shots = self.correct_weighted(ch, shots)
+                shots = self.rotate_back(ch, shots, reads_axis=-2)
             # -> (2, reads, *sweeps, reps)
             shots = np.moveaxis(shots, [-1, -2], [0, 1])
             if shots.ndim > 4:

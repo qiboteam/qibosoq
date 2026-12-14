@@ -10,5 +10,6 @@ In this section we present the basic aspects of Qibosoq and provide installation
     communication
     pulses
     sweepers
+    conditional
     tutorials
     qibosoq_lab_cal
