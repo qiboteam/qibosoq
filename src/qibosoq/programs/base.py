@@ -550,6 +550,12 @@ class BaseProgramV2(AveragerProgramV2):
         # the pulses of the conditional branches come after the played elements
         self.sequence, self.conditionals = flatten_sequence(sequence)
         self.played = len(sequence)
+        for elem in self.sequence:
+            if elem.start_delay < 0:
+                raise ValueError(
+                    f"Negative start_delay ({elem.start_delay} us) of {elem.type} "
+                    "element: tProc v2 programs cannot go back in time."
+                )
         for conditional in self.conditionals.values():
             self.validate_conditional(conditional)
         self.feedback_latency = qpcfg.feedback_latency

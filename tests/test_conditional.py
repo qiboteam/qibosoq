@@ -339,3 +339,10 @@ def test_sweep_after_a_conditional():
     gain = prog.pulses[prog.pulse_name(sequence[1])].params["gain"]
     assert gain.start == pytest.approx(0.1)
     assert prog.ro_chs[0]["trigs"] == 2
+
+
+@pytest.mark.parametrize("branch", ["if_one", "if_zero"])
+def test_negative_start_delay_in_a_branch_is_rejected(branch):
+    conditional = reset(**{branch: [pulse("rx", start_delay=-0.01)]})
+    with pytest.raises(ValueError, match="Negative start_delay"):
+        program([conditional])

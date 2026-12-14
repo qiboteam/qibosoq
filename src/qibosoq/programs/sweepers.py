@@ -287,7 +287,15 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         Sweepers that the tProc cannot run are rejected too: execute_sweeps_v2
         unrolls them in software.
         """
-        for par, jdx in zip(sweeper.parameters, sweeper.indexes):
+        for idx, (par, jdx) in enumerate(zip(sweeper.parameters, sweeper.indexes)):
+            if (
+                par is Parameter.DELAY
+                and min(sweeper.starts[idx], sweeper.stops[idx]) < 0
+            ):
+                raise ValueError(
+                    "Negative start_delay in a sweep: tProc v2 programs cannot "
+                    "go back in time."
+                )
             if par is Parameter.BIAS:
                 qubit = self.qubits[jdx]
                 if qubit.dac is None or qubit.bias is None:
