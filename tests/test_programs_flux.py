@@ -1,12 +1,22 @@
 import pathlib
 
+import numpy as np
 import pytest
 import qick
 
 qick.QickSoc = None
 
 from qibosoq.components.base import Config, Qubit
-from qibosoq.components.pulses import Arbitrary, FluxExponential, Gaussian, Rectangular
+from qibosoq.components.pulses import (
+    Arbitrary,
+    Drag,
+    FlatTop,
+    FluxExponential,
+    Gaussian,
+    Hann,
+    Rectangular,
+)
+from qibosoq.programs.flux import flux_envelope
 from qibosoq.programs.pulse_sequence import ExecutePulseSequence
 
 
@@ -212,8 +222,8 @@ def test_flux_body(soc):
             rel_sigma=5,
         )
     )
-    with pytest.raises(NotImplementedError):
-        program = ExecutePulseSequence(soc, config, sequence, qubits)
+    program = ExecutePulseSequence(soc, config, sequence, qubits)
+    program.body()
 
 
 def test_flux_repeated_name_with_different_amplitude(soc):
@@ -290,3 +300,44 @@ def test_bias_held_through_relaxation(soc):
     loop_end = names.index("loopnz")
     assert flux_sets[0] < loop_end < flux_sets[-1]
     assert len(flux_sets) == 2
+
+
+def flux_pulse(cls, **kw):
+    return cls(
+        frequency=0,
+        amplitude=0.5,
+        relative_phase=0,
+        start_delay=0,
+        duration=0.1,
+        name="flux",
+        type="flux",
+        dac=1,
+        adc=None,
+        **kw,
+    )
+
+
+@pytest.mark.parametrize(
+    "pulse",
+    [
+        flux_pulse(Gaussian, rel_sigma=5),
+        flux_pulse(Drag, rel_sigma=5, beta=0.5),
+        flux_pulse(Hann),
+        flux_pulse(FlatTop, rel_sigma=5),
+    ],
+    ids=lambda pulse: pulse.shape,
+)
+def test_flux_envelope_shapes(pulse):
+    """The shaped flux pulses rise from zero to the amplitude and back."""
+    samples = flux_envelope(pulse, 160, 1000)
+    assert len(samples) == 160
+    assert samples.max() == pytest.approx(500, rel=1e-2)
+    assert samples[0] < 50 and samples[-1] < 50
+    assert samples[80] == pytest.approx(samples.max(), rel=1e-3)
+
+
+def test_flux_envelope_flat_top():
+    samples = flux_envelope(flux_pulse(FlatTop, rel_sigma=5), 160, 1000)
+    # the ramps take half of the duration
+    np.testing.assert_array_equal(samples[40:120], 500)
+    assert (samples[:40] < 500).all()
