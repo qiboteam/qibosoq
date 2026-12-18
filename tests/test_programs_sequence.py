@@ -11,6 +11,7 @@ from qibosoq.components.base import Config, Qubit
 from qibosoq.components.pulses import (
     Arbitrary,
     Drag,
+    FlatTop,
     Gaussian,
     Hann,
     Measurement,
@@ -312,6 +313,27 @@ def test_v2_bias_and_flux_pulses_hold_their_value(soc_v2):
     )
     for name in ["bias_sweetspot_2", "bias_zero_2", "flux0_0"]:
         assert program.pulses[name].params["stdysel"] == "last"
+
+
+@pytest.mark.parametrize(
+    "cls, kw", [(Gaussian, {"rel_sigma": 5}), (Hann, {}), (FlatTop, {"rel_sigma": 5})]
+)
+def test_v2_shaped_flux_pulse(soc_v2, cls, kw):
+    """A shaped flux pulse starts and ends at the sweetspot."""
+    sequence = [
+        v2_pulse("flux0", "flux", 2, None, 0, cls=cls, **kw),
+        v2_pulse("readout0", "readout", 6, 0, 0.1),
+    ]
+    program = ExecutePulseSequenceV2(
+        soc_v2, Config(), sequence, [Qubit(bias=0.3, dac=2)]
+    )
+    envelope = program.pulses["flux0_0"].params["envelope"]
+    samples = program.envelopes[2]["envs"][envelope]["data"][:, 0]
+    maxv = soc_v2.get_maxv(2)
+    assert samples.max() == pytest.approx(0.4 * maxv, rel=1e-2)
+    # the Gaussian tails are a few percent of the amplitude
+    assert samples[0] == pytest.approx(0.3 * maxv, abs=0.01 * maxv)
+    assert samples[-1] == pytest.approx(0.3 * maxv, abs=1)
 
 
 def macros(program, name):
@@ -830,16 +852,53 @@ def test_v2_mux_tone_limit(soc_v2_multiplexed):
         ExecutePulseSequenceV2(soc_v2_multiplexed, Config(), sequence, [Qubit()])
 
 
-@pytest.mark.parametrize("field, value", [("frequency", 200), ("amplitude", 0.3)])
-def test_v2_mux_tone_is_fixed(soc_v2_multiplexed, field, value):
+def test_v2_mux_tone_per_setting(soc_v2_multiplexed):
+    """A readout with a new amplitude takes another tone of the generator."""
     sequence = [
         mux_readout(0, 100),
+        mux_readout(1, 400),
         v2_pulse("drive0", "drive", 3, None, 0),
         mux_readout(0, 100),
+        mux_readout(1, 400),
     ]
-    setattr(sequence[2], field, value)
-    with pytest.raises(ValueError):
+    sequence[3].amplitude = 0.3
+    program = ExecutePulseSequenceV2(soc_v2_multiplexed, Config(), sequence, [Qubit()])
+    tones = program.gen_chs[6]["mux_tones"]
+    assert [tone["gain_rounded"] for tone in tones] == pytest.approx(
+        [0.1, 0.1, 0.3], abs=1e-3
+    )
+    assert program.mux_group_pulses == ["mux_ro_6_0_1", "mux_ro_6_1_2"]
+    masks = [
+        program.pulses[name].waveforms[0].conf for name in program.mux_group_pulses
+    ]
+    assert masks == [0b011, 0b110]
+    assert [program.ro_chs[adc]["trigs"] for adc in (0, 1)] == [2, 2]
+
+
+def test_v2_mux_static_readout_keeps_its_frequency(soc_v2_multiplexed):
+    """The PFB readouts are configured at declaration."""
+    sequence = [mux_readout(0, 100), mux_readout(0, 200, start_delay=0.1)]
+    with pytest.raises(ValueError, match="static"):
         ExecutePulseSequenceV2(soc_v2_multiplexed, Config(), sequence, [Qubit()])
+
+
+def test_v2_mux_tone_phases(soc_v2_multiplexed):
+    """Generators with tone phases play the phase of each readout."""
+    soc_v2_multiplexed["gens"][6].update(has_phase=True, b_phase=32)
+    sequence = [mux_readout(0, 100), mux_readout(0, 100, start_delay=0.1)]
+    sequence[1].relative_phase = 90
+    program = ExecutePulseSequenceV2(soc_v2_multiplexed, Config(), sequence, [Qubit()])
+    tones = program.gen_chs[6]["mux_tones"]
+    assert [tone["phase_rounded"] for tone in tones] == pytest.approx([0, 90])
+    assert program.mux_group_pulses == ["mux_ro_6_0", "mux_ro_6_1"]
+
+
+def test_v2_mux_phase_without_tone_phases(soc_v2_multiplexed):
+    """Without tone phases, readouts differing in phase share a tone."""
+    sequence = [mux_readout(0, 100), mux_readout(0, 100, start_delay=0.1)]
+    sequence[1].relative_phase = 90
+    program = ExecutePulseSequenceV2(soc_v2_multiplexed, Config(), sequence, [Qubit()])
+    assert len(program.gen_chs[6]["mux_tones"]) == 1
 
 
 def test_v2_mux_readout_must_be_rectangular(soc_v2_multiplexed):

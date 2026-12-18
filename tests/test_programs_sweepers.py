@@ -16,6 +16,7 @@ from qibosoq.components.pulses import (
 )
 from qibosoq.firmware import Firmware
 from qibosoq.programs.sweepers import (
+    SWEPT_ATTRIBUTES,
     ExecuteSweeps,
     ExecuteSweepsV2,
     execute_sweeps_v2,
@@ -601,20 +602,37 @@ def v2_mux_sequence():
         (Parameter.RELATIVE_PHASE, 0, 90),
     ],
 )
-def test_execute_sweeps_v2_mux_readout(soc_v2_multiplexed, parameter, starts, stops):
+def test_execute_sweeps_v2_mux_readout(
+    mocker, soc_v2_multiplexed, parameter, starts, stops
+):
+    """Mux tones are set at declaration, so their sweeps are unrolled."""
     sweeper = Sweeper(
-        expts=5, parameters=[parameter], starts=[starts], stops=[stops], indexes=[2]
+        expts=3, parameters=[parameter], starts=[starts], stops=[stops], indexes=[2]
     )
-    with pytest.raises(NotImplementedError, match="multiplexed"):
+    with pytest.raises(NotImplementedError, match="software"):
         ExecuteSweepsV2(
             soc_v2_multiplexed, Config(), v2_mux_sequence(), [Qubit()], sweeper
         )
 
+    calls, _ = fake_experiment(mocker)
+    execute_sweeps_v2(
+        soc_v2_multiplexed, Config(), v2_mux_sequence(), [Qubit()], sweeper
+    )
+    attribute = SWEPT_ATTRIBUTES[parameter]
+    played = [getattr(program.sequence[2], attribute) for program in calls]
+    assert played == pytest.approx(np.linspace(starts, stops, 3))
+    assert all(program.mux_group_pulses == ["mux_ro_6_0_1"] for program in calls)
+    if parameter is Parameter.AMPLITUDE:
+        gains = [
+            program.gen_chs[6]["mux_tones"][1]["gain_rounded"] for program in calls
+        ]
+        assert gains == pytest.approx(played, abs=1e-3)
 
-def test_execute_sweeps_v2_mux_readout_delay(soc_v2_multiplexed):
+
+def test_execute_sweeps_v2_mux_readout_delay(mocker, soc_v2_multiplexed):
     def delay(index):
         return Sweeper(
-            expts=5,
+            expts=3,
             parameters=[Parameter.DELAY],
             starts=[0],
             stops=[1],
@@ -626,11 +644,17 @@ def test_execute_sweeps_v2_mux_readout_delay(soc_v2_multiplexed):
         soc_v2_multiplexed, Config(), v2_mux_sequence(), [Qubit()], delay(1)
     )
     assert program.mux_group_pulses == ["mux_ro_6_0_1"]
-    # the second readout is played with the first one
-    with pytest.raises(NotImplementedError, match="multiplexed"):
-        ExecuteSweepsV2(
-            soc_v2_multiplexed, Config(), v2_mux_sequence(), [Qubit()], delay(2)
-        )
+
+    # the second readout leaves the group of the first one when delayed
+    calls, _ = fake_experiment(mocker)
+    execute_sweeps_v2(
+        soc_v2_multiplexed, Config(), v2_mux_sequence(), [Qubit()], delay(2)
+    )
+    assert [program.mux_group_pulses for program in calls] == [
+        ["mux_ro_6_0_1"],
+        ["mux_ro_6_0", "mux_ro_6_1"],
+        ["mux_ro_6_0", "mux_ro_6_1"],
+    ]
 
 
 def test_execute_sweeps_v2_with_mux_readouts(soc_v2_multiplexed):

@@ -300,20 +300,6 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
                     f"Sweepers on {par.value} of an acquisition without "
                     "pulse are not implemented."
                 )
-            group_idx = self.mux_group_of.get(id(target))
-            if group_idx is not None:
-                # mux tones are fixed at declaration, a delayed readout
-                # would still be played with the previous ones
-                if par is not Parameter.DELAY:
-                    raise NotImplementedError(
-                        f"Sweepers on {par.value} of multiplexed readouts "
-                        "are not implemented."
-                    )
-                if self.multi_ro_pulses[group_idx][0] is not target:
-                    raise NotImplementedError(
-                        "Sweepers on delay of a multiplexed readout played "
-                        "with the previous ones are not implemented."
-                    )
         if is_software_sweeper(self.firmware, self.sequence, self.qubits, sweeper):
             raise NotImplementedError(
                 f"The tProc cannot run {sweeper}, it must be unrolled in software "
@@ -423,8 +409,11 @@ def is_software_sweeper(
         - amplitudes of shaped flux pulses, which hold it in the envelope
         - biases of qubits with a shaped flux pulse, which holds the sweetspot
           in the envelope
-        - frequencies of readouts configured by PYNQ (static), except for
-          multiplexed ones, whose tones are not swept
+        - frequencies of readouts configured by PYNQ (static)
+        - frequencies, amplitudes and phases of multiplexed readouts, whose
+          tones are set at declaration
+        - delays of multiplexed readouts played right after another readout
+          of the same generator, which they can join in a single pulse
     """
     for par, idx in zip(sweeper.parameters, sweeper.indexes):
         if par is Parameter.BIAS:
@@ -452,10 +441,33 @@ def is_software_sweeper(
             par is Parameter.FREQUENCY
             and target.type == "readout"
             and not firmware.readouts[target.adc].tproc_controlled
-            and not firmware.gens[target.dac].is_mux
         ):
             return True
+        if is_mux_readout(firmware, target):
+            if par in (
+                Parameter.FREQUENCY,
+                Parameter.AMPLITUDE,
+                Parameter.RELATIVE_PHASE,
+            ):
+                return True
+            previous = sequence[idx - 1] if idx > 0 else None
+            if (
+                par is Parameter.DELAY
+                and previous is not None
+                and is_mux_readout(firmware, previous)
+                and previous.dac == target.dac
+            ):
+                return True
     return False
+
+
+def is_mux_readout(firmware: Firmware, elem: Element) -> bool:
+    """Return whether ``elem`` is a readout pulse of a multiplexed generator."""
+    return (
+        isinstance(elem, Pulse)
+        and elem.type == "readout"
+        and firmware.gens[elem.dac].is_mux
+    )
 
 
 def set_sweeper_point(

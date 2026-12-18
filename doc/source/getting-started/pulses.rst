@@ -91,6 +91,13 @@ The shape objects inherits from :class:`qibosoq.components.pulses.Pulse` and sha
 
     pulse = Hann(...)
 
+Flux pulses can have any of these shapes, or be a ``FluxExponential``. The flux generators play only the real part of the envelope, so the Q component of ``Drag`` and ``Arbitrary`` pulses is ignored.
+
+Readout pulses played by a multiplexed generator must be ``Rectangular``, since these generators have no envelope memory.
+Their tones are set when the program is loaded: each distinct ADC, frequency, amplitude and phase of the readouts takes one of the tones of the generator.
+The phase is used only by generators with tone phases (e.g. ``axis_sg_mux8_v1``).
+Readouts of the same generator with no ``start_delay`` in between are played as a single pulse.
+
 Measurements
 """"""""""""
 

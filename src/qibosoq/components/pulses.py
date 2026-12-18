@@ -141,7 +141,7 @@ class FluxExponential(Pulse):
     weight: float
     shape: str = "fluxexponential"
 
-    def i_values(self, duration: int, max_gain: int):
+    def i_values(self, duration: int, max_gain: float):
         """Compute the waveform i values."""
         amp = int(self.amplitude * max_gain)
         time = np.arange(duration)
@@ -162,7 +162,7 @@ class Hann(Pulse):
         """Return waveform name from parameters."""
         return f"{self.dac}_hann_{self.duration}"
 
-    def i_values(self, duration: int, max_gain: int):
+    def i_values(self, duration: int, max_gain: float):
         """Compute the full-scale waveform i values.
 
         The amplitude is applied by the pulse gain, as for the other drive shapes.

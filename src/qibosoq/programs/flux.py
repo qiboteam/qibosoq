@@ -6,13 +6,18 @@ from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 from qick import QickSoc
 from qick.asm_v1 import QickRegister
+from qick.helpers import gauss
 
 import qibosoq.configuration as qibosoq_cfg
 from qibosoq.components.base import Config, Qubit
 from qibosoq.components.pulses import (
     Arbitrary,
+    Drag,
     Element,
+    FlatTop,
     FluxExponential,
+    Gaussian,
+    Hann,
     Pulse,
     Rectangular,
     samples_digest,
@@ -31,6 +36,39 @@ BIAS_SETTLE_TIME = 0.1
 
 MIN_PULSE_CYCLES = 3
 """Shortest pulse a generator plays (fabric cycles)."""
+
+
+def flux_envelope(pulse: Pulse, n_samples: int, max_envelope: float) -> np.ndarray:
+    """Return the samples of a flux pulse, amplitude included, without bias.
+
+    The flux generators play the samples as they are (no modulation), so only
+    the I component of the shapes is used. The shapes follow the drive ones.
+    """
+    peak = pulse.amplitude * max_envelope
+    if isinstance(pulse, Rectangular):
+        return np.full(n_samples, np.trunc(peak))
+    if isinstance(pulse, FluxExponential):
+        return pulse.i_values(n_samples, max_envelope)
+    if isinstance(pulse, (Gaussian, Drag)):
+        if isinstance(pulse, Drag):
+            logger.info("Drag shaped flux pulse. Its Q component will be ignored.")
+        sigma = n_samples / pulse.rel_sigma
+        return gauss(mu=n_samples / 2 - 0.5, si=sigma, length=n_samples, maxv=peak)
+    if isinstance(pulse, FlatTop):
+        # as for the drive: the Gaussian ramps take half of the duration
+        ramp = 2 * (n_samples // 4)
+        edges = gauss(
+            mu=ramp / 2 - 0.5, si=ramp / pulse.rel_sigma, length=ramp, maxv=peak
+        )
+        flat = np.full(n_samples - ramp, peak)
+        return np.concatenate([edges[: ramp // 2], flat, edges[ramp // 2 :]])
+    if isinstance(pulse, Hann):
+        return pulse.i_values(n_samples, peak)
+    if isinstance(pulse, Arbitrary):
+        # normalized envelope, flux pulses carry the amplitude in the samples
+        logger.info("Arbitrary shaped flux pulse. q_vals will be ignored.")
+        return resample_envelope(pulse.i_values, n_samples) * peak
+    raise NotImplementedError(f"Shape {type(pulse).__name__} of flux pulses.")
 
 
 def delay_tag(index: int) -> str:
@@ -121,20 +159,7 @@ class FluxProgram(BaseProgram):
             samples_per_clk = 16
         duration *= samples_per_clk  # the duration here is expressed in samples
 
-        if isinstance(pulse, Rectangular):
-            amp = np.trunc(pulse.amplitude * max_envelope).astype(int)
-            i_vals = np.full(duration, amp)
-        elif isinstance(pulse, FluxExponential):
-            i_vals = pulse.i_values(duration, max_envelope)
-        elif isinstance(pulse, Arbitrary):
-            # normalized envelope, flux pulses carry the amplitude in the samples
-            envelope = resample_envelope(pulse.i_values, duration)
-            i_vals = envelope * pulse.amplitude * max_envelope
-            logger.info("Arbitrary shaped flux pulse. q_vals will be ignored.")
-        else:
-            raise NotImplementedError(
-                "Only Rectangular, FluxExponential and Arbitrary are supported for flux pulses"
-            )
+        i_vals = flux_envelope(pulse, duration, max_envelope)
 
         # add a clock cycle of sweetspot values
         i_vals = np.append(i_vals + sweetspot, np.full(samples_per_clk, sweetspot))
@@ -408,21 +433,7 @@ class FluxProgramV2(BaseProgramV2):
         samples_per_clk = self.soccfg["gens"][gen_ch]["samps_per_clk"]
         duration_samples = int(duration_cycles * samples_per_clk)
 
-        i_vals: np.ndarray
-        if isinstance(pulse, Rectangular):
-            amp = np.trunc(pulse.amplitude * max_envelope).astype(int)
-            i_vals = np.full(duration_samples, amp)
-        elif isinstance(pulse, FluxExponential):
-            i_vals = pulse.i_values(duration_samples, max_envelope)
-        elif isinstance(pulse, Arbitrary):
-            # normalized envelope, flux pulses carry the amplitude in the samples
-            envelope = resample_envelope(pulse.i_values, duration_samples)
-            i_vals = envelope * pulse.amplitude * max_envelope
-            logger.info("Arbitrary shaped flux pulse. q_vals will be ignored.")
-        else:
-            raise NotImplementedError(
-                "Only Rectangular, FluxExponential and Arbitrary are supported for flux pulses"
-            )
+        i_vals = flux_envelope(pulse, duration_samples, max_envelope)
 
         # append one clock cycle of sweetspot to return to sweetspot after pulse
         i_vals = np.append(i_vals + sweetspot, np.full(samples_per_clk, sweetspot))
