@@ -39,6 +39,8 @@ with one program for each point, and the results keep the same shape. These are:
     * amplitudes and durations of flux pulses that are not rectangular
     * biases of qubits that also play a flux pulse that is not rectangular
     * frequencies of readouts configured by PYNQ (e.g. ``axis_readout_v2``)
+    * frequencies, amplitudes and phases of multiplexed readouts
+    * delays of multiplexed readouts played right after another readout of the same generator
 
 A duration sweep does not move the following elements, since their ``start_delay`` counts
 from the start of the previous element. To move them, sweep their DELAY in the same sweeper.
