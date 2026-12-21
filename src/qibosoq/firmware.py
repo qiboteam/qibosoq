@@ -97,11 +97,6 @@ class Firmware:
             readouts=tuple(ReadoutInfo.from_cfg(ro) for ro in soccfg["readouts"]),
         )
 
-    @property
-    def has_mux_gens(self) -> bool:
-        """Whether any generator is multiplexed."""
-        return any(gen.is_mux for gen in self.gens)
-
     def describe(self) -> List[str]:
         """Return one line for the tProcessor and one for each channel."""
         lines = [f"tProc v{self.tproc_version}"]

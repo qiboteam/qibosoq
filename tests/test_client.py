@@ -200,9 +200,10 @@ def test_convert_commands(server_commands, targ_server_commands):
         dac=1,
         adc=0,
     )
+    # the programs register each pulse by itself, so a DAC can play several
     server_commands["sequence"] = [pulse_1, pulse_2, pulse_3]
-    with pytest.raises(RuntimeError):
-        converted = convert_commands(server_commands)
+    converted = convert_commands(server_commands)
+    assert [pulse["dac"] for pulse in converted["sequence"]] == [0, 0, 1]
 
 
 def test_execute(mocker, server_commands):

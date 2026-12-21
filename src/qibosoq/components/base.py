@@ -13,11 +13,11 @@ class Config:
     """General RFSoC Configuration."""
 
     relaxation_time: float = 100
-    """Time to wait between shots (us). Mapped to 'final_delay' in ASMv2"""
+    """Time to wait between shots (us). Mapped to qick's ``final_delay``."""
     ro_time_of_flight: int = 200
     """Time to wait between readout pulse and acquisition (tProc clock ticks).
 
-    The tProc v2 programs convert it to us with the board's tProc clock.
+    The programs convert it to us with the board's tProc clock.
     """
     reps: int = 1000
     """Number of shots. Hardware averaging"""
@@ -29,34 +29,35 @@ class Config:
     Will auto set rounds = reps in EXECUTE_PULSE_SEQUENCE_RAW
     """
 
-    # General RFSoC Configuration for ASMv2. refer to AveragerProgramV2 in QICK for more details
+    # refer to AveragerProgramV2 in qick for more details
     final_wait: float = 0
-    """ASMv2: Amount of time (in us) to pause tProc execution at the end of each shot, after the end of the last readout
+    """Amount of time (in us) to pause tProc execution at the end of each shot, after the end of the last readout
        Default 0us.
        'None' will disable this behaviour.
     """
     initial_delay: float = 1
-    """ASMv2: Amount of time (in us) to add to the timeline before starting to run the loops."""
+    """Amount of time (in us) to add to the timeline before starting to run the loops."""
     reps_innermost: bool = False
-    """
-       ASMv2: Only applicable when using sweeper (QICK's add_loop function)
-       If false, reps will be outermost (sweep N times and take 1 shot at each step).
-       Time-varying fluctuations will tend to be averaged out.
-       E.g.
+    """Order of the repetitions and sweep loops, when sweeping (qick's add_loop).
+
+    If false, reps will be outermost (sweep N times and take 1 shot at each step).
+    Time-varying fluctuations will tend to be averaged out, e.g.::
+
         rep1: freq1, freq2, ..., freq N
         rep2: freq1, freq2, ..., freq N
         ...
         rep M: freq1, freq2, ..., freq N
-       If true, the 'reps' loop will be innermost (sweep once and take N shots at each step).
-       Time-varying fluctuations will tend to appear as wiggles/jumps.
-       E.g.
+
+    If true, the 'reps' loop will be innermost (sweep once and take N shots at each step).
+    Time-varying fluctuations will tend to appear as wiggles/jumps, e.g.::
+
         freq1: M shots
         freq2: M shots
         ...
-        freq N:  M shots
+        freq N: M shots
     """
     feedback_latency: float = 0.2
-    """ASMv2: Time (us) from the end of a readout to its result reaching the tProc.
+    """Time (us) from the end of a readout to its result reaching the tProc.
 
     A conditional reads the result of its measurement this long after the end
     of the acquisition window. Reading it earlier gives the previous result.

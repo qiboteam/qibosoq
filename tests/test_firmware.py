@@ -14,17 +14,22 @@ def load_cfg(file):
 
 
 @pytest.mark.parametrize(
-    "file, version",
+    "file",
     [
-        ("qick_config_standard.json", 1),
-        ("qick_config_multiplexed.json", 1),
-        ("qick_config_v2_standard.json", 2),
-        ("qick_config_v2_multiplexed.json", 2),
-        ("qick_config_v2_dynamic.json", 2),
+        "qick_config_v2_standard.json",
+        "qick_config_v2_multiplexed.json",
+        "qick_config_v2_dynamic.json",
     ],
 )
-def test_tproc_version(file, version):
-    assert Firmware.from_soccfg(load_cfg(file)).tproc_version == version
+def test_tproc_version(file):
+    assert Firmware.from_soccfg(load_cfg(file)).tproc_version == 2
+
+
+def test_tproc_v1_is_detected():
+    """qibosoq refuses tProc v1 firmware, but still tells it apart."""
+    cfg = load_cfg("qick_config_v2_standard.json")
+    cfg["tprocs"] = [{"type": "axis_tproc64x32_x8"}]
+    assert Firmware.from_soccfg(cfg).tproc_version == 1
 
 
 def test_from_qickconfig():
@@ -50,13 +55,11 @@ def test_generators():
     assert firmware.gens[6] == GeneratorInfo(
         type="axis_sg_mux4_v2", is_mux=True, n_tones=4, has_mixer=True
     )
-    assert firmware.has_mux_gens
 
 
 def test_no_mux_generators():
     firmware = Firmware.from_soccfg(load_cfg("qick_config_v2_standard.json"))
     assert not any(gen.is_mux for gen in firmware.gens)
-    assert not firmware.has_mux_gens
 
 
 @pytest.mark.parametrize(

@@ -204,7 +204,7 @@ class Shape(Enum):
 
 @dataclass
 class Conditional:
-    """Measure, then play pulses depending on the result (tProc v2 only).
+    """Measure, then play pulses depending on the result.
 
     The result is 1 when ``cos(angle) I - sin(angle) Q > threshold``, as
     qibolab classifies the shots, and ``if_one`` is played, otherwise

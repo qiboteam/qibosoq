@@ -1,41 +1,13 @@
 """Program used by qibosoq to execute sequences."""
 
-from typing import List
-
-from qick import AveragerProgram, QickSoc
 from qick.asm_v2 import AveragerProgramV2
 
-from qibosoq.components.base import Config, Qubit
-from qibosoq.components.pulses import Element, Pulse
-from qibosoq.programs.flux import FluxProgram, FluxProgramV2
+from qibosoq.components.pulses import Pulse
+from qibosoq.programs.flux import FluxProgram
 
 
-class ExecutePulseSequence(FluxProgram, AveragerProgram):
+class ExecutePulseSequence(FluxProgram, AveragerProgramV2):
     """Class to execute arbitrary PulseSequences."""
-
-    def __init__(
-        self,
-        soc: QickSoc,
-        qpcfg: Config,
-        sequence: List[Element],
-        qubits: List[Qubit],
-    ):
-        """Init function, call super.__init__."""
-        super().__init__(soc, qpcfg, sequence, qubits)
-
-        self.reps = qpcfg.reps  # must be done after AveragerProgram init
-
-    def initialize(self):
-        """Declare nyquist zones for all the DACs and all the readout frequencies.
-
-        Function called by AveragerProgram.__init__.
-        """
-        self.declare_zones_and_ro(self.pulse_sequence)
-        self.sync_all(self.wait_initialize)
-
-
-class ExecutePulseSequenceV2(FluxProgramV2, AveragerProgramV2):
-    """Class to execute arbitrary PulseSequences on tProc v2."""
 
     def _initialize(self, cfg):
         """Execute once before the reps loop.

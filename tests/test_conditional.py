@@ -20,10 +20,9 @@ from qibosoq.components.pulses import (
     Rectangular,
     flatten_sequence,
 )
-from qibosoq.firmware import Firmware
 from qibosoq.programs.base import READOUT_PHASE_SIGN
-from qibosoq.programs.pulse_sequence import ExecutePulseSequenceV2
-from qibosoq.programs.sweepers import ExecuteSweepsV2, execute_sweeps_v2
+from qibosoq.programs.pulse_sequence import ExecutePulseSequence
+from qibosoq.programs.sweepers import ExecuteSweeps, execute_sweeps
 
 CONFIGS = pathlib.Path(__file__).parent
 
@@ -66,7 +65,7 @@ def reset(threshold=0.5, angle=0.3, repeat=1, if_one=None, if_zero=None, adc=0):
 
 
 def program(sequence, soc=None, config=None):
-    return ExecutePulseSequenceV2(
+    return ExecutePulseSequence(
         soc or load_soc(), config or Config(), sequence, [Qubit()]
     )
 
@@ -131,18 +130,6 @@ def test_convert_commands_with_a_conditional():
     }
     converted = convert_commands(commands)
     assert converted["sequence"][0]["type"] == "conditional"
-
-
-def test_tproc_v1_rejects_conditionals():
-    soc = load_soc("qick_config_standard.json")
-    commands = {
-        "operation_code": OperationCode.EXECUTE_PULSE_SEQUENCE,
-        "cfg": asdict(Config()),
-        "sequence": [asdict(reset(adc=0)), asdict(readout("final"))],
-        "qubits": [asdict(Qubit())],
-    }
-    with pytest.raises(NotImplementedError, match="tProc v2"):
-        server.execute_program(commands, soc, Firmware.from_soccfg(soc))
 
 
 # --- validation ---
@@ -319,11 +306,9 @@ def test_sweeps_of_conditionals_are_rejected():
     )
     soc = load_soc()
     with pytest.raises(NotImplementedError, match="conditional"):
-        ExecuteSweepsV2(soc, Config(), [reset(), readout("final")], [Qubit()], sweeper)
+        ExecuteSweeps(soc, Config(), [reset(), readout("final")], [Qubit()], sweeper)
     with pytest.raises(NotImplementedError, match="conditional"):
-        execute_sweeps_v2(
-            soc, Config(), [reset(), readout("final")], [Qubit()], sweeper
-        )
+        execute_sweeps(soc, Config(), [reset(), readout("final")], [Qubit()], sweeper)
 
 
 def test_sweep_after_a_conditional():
@@ -335,7 +320,7 @@ def test_sweep_after_a_conditional():
         indexes=[1],
     )
     sequence = [reset(), readout("final")]
-    prog = ExecuteSweepsV2(load_soc(), Config(), sequence, [Qubit()], sweeper)
+    prog = ExecuteSweeps(load_soc(), Config(), sequence, [Qubit()], sweeper)
     gain = prog.pulses[prog.pulse_name(sequence[1])].params["gain"]
     assert gain.start == pytest.approx(0.1)
     assert prog.ro_chs[0]["trigs"] == 2

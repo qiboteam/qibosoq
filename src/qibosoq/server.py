@@ -6,7 +6,7 @@ import os
 import socket
 import traceback
 from socketserver import BaseRequestHandler, TCPServer
-from typing import Dict, List, cast
+from typing import Dict, List, Optional
 
 import numpy as np
 from qick import QickSoc
@@ -23,8 +23,8 @@ from qibosoq.components.pulses import (
 )
 from qibosoq.firmware import Firmware
 from qibosoq.log import collect_warnings
-from qibosoq.programs.pulse_sequence import ExecutePulseSequence, ExecutePulseSequenceV2
-from qibosoq.programs.sweepers import ExecuteSweeps, execute_sweeps_v2
+from qibosoq.programs.pulse_sequence import ExecutePulseSequence
+from qibosoq.programs.sweepers import execute_sweeps
 
 logger = logging.getLogger(cfg.MAIN_LOGGER_NAME)
 qick_logger = logging.getLogger(cfg.PROGRAM_LOGGER_NAME)
@@ -150,10 +150,17 @@ def log_program(program):
     qick_logger.info(asm_prog)
 
 
+def check_tproc(firmware: Firmware):
+    """Raise if the firmware does not have a tProc v2 (qick_processor)."""
+    if firmware.tproc_version != 2:
+        raise RuntimeError(
+            f"qibosoq needs a tProc v2 firmware, the loaded one has a tProc "
+            f"v{firmware.tproc_version}. Use qibosoq 0.1 for tProc v1 firmware."
+        )
+
+
 def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
     """Create and execute qick programs.
-
-    The programs are chosen by the tProc version of the loaded ``firmware``.
 
     Returns:
         (dict): dictionary with two keys (i, q) to lists of values
@@ -161,7 +168,7 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
     opcode = OperationCode(data["operation_code"])
     if opcode is OperationCode.GET_FIRMWARE_CONFIG:
         return qick_soc.get_cfg()
-    args = []
+    check_tproc(firmware)
     weights = load_weights(data)
 
     # soft_avgs is the deprecated name of rounds, still sent by older clients
@@ -169,126 +176,61 @@ def execute_program(data: dict, qick_soc: QickSoc, firmware: Firmware) -> dict:
     if data["cfg"].get("rounds", 1) == 1:
         data["cfg"]["rounds"] = soft_avgs
 
-    if firmware.tproc_version == 1:
-        if weights:
-            raise NotImplementedError("Weighted readouts need a tProc v2 firmware.")
-        if any(elem.get("type") == "conditional" for elem in data["sequence"]):
-            raise NotImplementedError("Conditionals need a tProc v2 firmware.")
-        if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE:
-            programcls = ExecutePulseSequence
-        elif opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
-            programcls = ExecutePulseSequence
-            # using rounds in acquire_decimated() to loop the same pulse sequence in QICK, aka soft_avg
-            data["cfg"]["rounds"] = data["cfg"]["reps"]
-            data["cfg"]["reps"] = 1
-        elif opcode is OperationCode.EXECUTE_SWEEPS:
-            programcls = ExecuteSweeps
-            args = load_sweeps(validate_sweeps_payload(data))
-        else:
-            raise NotImplementedError(
-                f"Operation code {data['operation_code']} not supported"
-            )
-
-        # remove ASMv2 specific keys from the config for tProc v1
-        if "final_wait" in data["cfg"]:
-            del data["cfg"]["final_wait"]
-        if "initial_delay" in data["cfg"]:
-            del data["cfg"]["initial_delay"]
-        if "reps_innermost" in data["cfg"]:
-            del data["cfg"]["reps_innermost"]
-
-        program = programcls(
-            qick_soc,
-            Config(**data["cfg"]),
-            # conditionals were rejected above
-            cast(List[Element], load_elements(data["sequence"])),
-            [Qubit(**qubit) for qubit in data["qubits"]],
-            *args,
-        )
-
-        asm_prog = program.asm()
-        qick_logger.handlers[0].doRollover()  # type: ignore
-        qick_logger.info(asm_prog)
-
-        num_instructions = len(program.prog_list)
-        max_mem = qick_soc["tprocs"][0]["pmem_size"]
-        if num_instructions > max_mem:
-            raise MemoryError(
-                f"The tproc has a max memory size of {max_mem}, "
-                f"but the program had {num_instructions} instructions"
-            )
-
-        if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
-            results = program.acquire_decimated(  # pylint: disable=E1120
-                qick_soc,
-                load_pulses=True,
-                progress=False,
-            )
-            toti = [[results[0][0].tolist()]]
-            totq = [[results[0][1].tolist()]]
-        else:
-            # Note: Ensure perform_experiment is implemented in your BaseProgramV2
-            toti, totq = program.perform_experiment(
-                qick_soc,
-                average=data["cfg"]["average"],
-            )
-
-    elif firmware.tproc_version == 2:
-        if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE:
-            programcls = ExecutePulseSequenceV2
-        elif opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
-            programcls = ExecutePulseSequenceV2
-            # using rounds in acquire_decimated() to loop the same pulse sequence in QICK, aka soft_avg
-            data["cfg"]["rounds"] = data["cfg"]["reps"]
-            data["cfg"]["reps"] = 1
-        elif opcode is OperationCode.EXECUTE_SWEEPS:
-            # sweeps the tProc cannot run need several programs
-            toti, totq = execute_sweeps_v2(
-                qick_soc,
-                Config(**data["cfg"]),
-                load_elements(data["sequence"]),
-                [Qubit(**qubit) for qubit in data["qubits"]],
-                *load_sweeps(validate_sweeps_payload(data)),
-                weights=weights,
-                average=data["cfg"].get("average", True),
-                prepare=log_program,
-            )
-            return {"i": toti, "q": totq}
-        else:
-            raise NotImplementedError(
-                f"Operation code {data['operation_code']} not supported"
-            )
-
-        program = programcls(
+    if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE:
+        programcls = ExecutePulseSequence
+    elif opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
+        programcls = ExecutePulseSequence
+        # using rounds in acquire_decimated() to loop the same pulse sequence in QICK, aka soft_avg
+        data["cfg"]["rounds"] = data["cfg"]["reps"]
+        data["cfg"]["reps"] = 1
+    elif opcode is OperationCode.EXECUTE_SWEEPS:
+        # sweeps the tProc cannot run need several programs
+        sweep_i, sweep_q = execute_sweeps(
             qick_soc,
             Config(**data["cfg"]),
             load_elements(data["sequence"]),
             [Qubit(**qubit) for qubit in data["qubits"]],
+            *load_sweeps(validate_sweeps_payload(data)),
             weights=weights,
+            average=data["cfg"].get("average", True),
+            prepare=log_program,
         )
-        log_program(program)
-
-        if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
-            # rounds reruns the (reps=1) program in software and averages the
-            # decimated traces; without it only a single un-averaged shot is kept.
-            results = program.correct_decimated(
-                program.acquire_decimated(
-                    qick_soc, rounds=data["cfg"]["rounds"], progress=False
-                )
-            )
-            if results:
-                toti = [[results[0][..., 0].tolist()]]
-                totq = [[results[0][..., 1].tolist()]]
-            else:
-                logger.info("results is empty, most likely there is no Readout")
-                toti = None
-                totq = None
-        else:
-            toti, totq = program.perform_experiment(
-                qick_soc, average=data["cfg"].get("average", True)
-            )
+        return {"i": sweep_i, "q": sweep_q}
     else:
-        raise RuntimeError(f"Unknown tProc version {firmware.tproc_version}")
+        raise NotImplementedError(
+            f"Operation code {data['operation_code']} not supported"
+        )
+
+    toti: Optional[list]
+    totq: Optional[list]
+    program = programcls(
+        qick_soc,
+        Config(**data["cfg"]),
+        load_elements(data["sequence"]),
+        [Qubit(**qubit) for qubit in data["qubits"]],
+        weights=weights,
+    )
+    log_program(program)
+
+    if opcode is OperationCode.EXECUTE_PULSE_SEQUENCE_RAW:
+        # rounds reruns the (reps=1) program in software and averages the
+        # decimated traces; without it only a single un-averaged shot is kept.
+        results = program.correct_decimated(
+            program.acquire_decimated(
+                qick_soc, rounds=data["cfg"]["rounds"], progress=False
+            )
+        )
+        if results:
+            toti = [[results[0][..., 0].tolist()]]
+            totq = [[results[0][..., 1].tolist()]]
+        else:
+            logger.info("results is empty, most likely there is no Readout")
+            toti = None
+            totq = None
+    else:
+        toti, totq = program.perform_experiment(
+            qick_soc, average=data["cfg"].get("average", True)
+        )
 
     return {"i": toti, "q": totq}
 
@@ -372,6 +314,7 @@ def serve(host, port):
             bitfile=cfg.QICKSOC_LOCATION, external_clk=cfg.EXT_CLK
         )
         server.firmware = Firmware.from_soccfg(server.qick_soc)
+        check_tproc(server.firmware)
         print(server.qick_soc)
         log_initial_info(server.firmware)
         server.serve_forever()

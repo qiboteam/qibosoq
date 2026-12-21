@@ -5,13 +5,12 @@ import logging
 import re
 import socket
 from dataclasses import asdict
-from typing import List, Tuple
+from typing import Tuple
 
 import numpy as np
 from qick import QickConfig
 
-from qibosoq.components.base import OperationCode, Parameter
-from qibosoq.components.pulses import Element
+from qibosoq.components.base import OperationCode
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +97,6 @@ def convert_commands(obj_dictionary: dict) -> dict:
         dict_dictionary["sweepers"] = [
             sweep.serialized for sweep in obj_dictionary["sweepers"]
         ]
-        check_valid_swept_seq(obj_dictionary["sweepers"], obj_dictionary["sequence"])
     if "weights" in obj_dictionary:
         # {adc: complex weights of its weighted buffer}, each I and Q in [-1, 1]
         dict_dictionary["weights"] = {
@@ -107,20 +105,6 @@ def convert_commands(obj_dictionary: dict) -> dict:
         }
 
     return dict_dictionary
-
-
-def check_valid_swept_seq(sweepers: List, sequence: List):
-    """Check if the swept sequence is swept.
-
-    In sweepers all the pulses are registered in initialization (before loop)
-    this means that if the same DAC has multiple values (pulses) they get overwritten
-    """
-    for sweeper in sweepers:
-        pars = [par for par in sweeper.parameters if par is not Parameter.DELAY]
-        if len(pars) > 0:
-            idxs = [elem.dac for elem in sequence if isinstance(elem, Element)]
-            if len(idxs) > len(set(idxs)):
-                raise RuntimeError("In sweepers, DAC must be uniquely used.")
 
 
 def execute(obj_dictionary: dict, host: str, port: int) -> Tuple[list, list]:
