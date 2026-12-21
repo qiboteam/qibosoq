@@ -67,7 +67,10 @@ The server detects the IPs of each channel from the firmware, so no configuratio
 
 * generators: the arbitrary waveform ones (e.g. ``axis_signal_gen_v6``, ``axis_sg_int4_v2``) play any pulse,
   the multiplexed ones (e.g. ``axis_sg_mux4_v2``, ``axis_sg_mux8_v1``, ``axis_sg_mixmux8_v1``) play only rectangular readout pulses
-  (see :doc:`pulses`)
+  (see :doc:`pulses`).
+  The interpolated ones (e.g. ``axis_sg_int4_v2``) play within a quarter of the DAC sampling rate around their mixer,
+  which is centred on the frequencies of the generator. The frequencies of a program must fit in this range,
+  wider frequency sweeps run one program per point (see :doc:`sweepers`)
 * readouts: the static ones (configured by PYNQ, e.g. ``axis_readout_v2``, ``axis_pfb_readout_v2``) take a single frequency per program,
   the dynamic ones (configured by the tProc, e.g. ``axis_dyn_readout_v1``) can change frequency within a sequence
 * buffers: ``axis_avg_buffer``, or ``axis_weighted_buffer`` to weight the readout samples (see :doc:`communication`)

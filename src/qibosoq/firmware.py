@@ -5,10 +5,23 @@ configuration of the board.
 """
 
 from dataclasses import dataclass
-from typing import List, Mapping, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 TPROC_VERSIONS = {"axis_tproc64x32_x8": 1, "qick_processor": 2}
 """tProcessor IP type to tProc version."""
+
+
+def dds_range(gen: Mapping) -> Optional[float]:
+    """Return the frequency range of the DDS of a generator (MHz).
+
+    qick defines it as fs / interpolation, which gives it for configurations
+    without it.
+    """
+    if "f_dds" in gen:
+        return gen["f_dds"]
+    if "fs" in gen:
+        return gen["fs"] / gen.get("interpolation", 1)
+    return None
 
 
 @dataclass(frozen=True)
@@ -21,6 +34,11 @@ class GeneratorInfo:
     n_tones: int
     """Number of tones played at once, 1 if the generator is not multiplexed."""
     has_mixer: bool
+    f_dds: Optional[float]
+    """Frequency range of the DDS (MHz), None if the configuration misses it.
+
+    A generator with a mixer plays only within mixer +- f_dds / 2.
+    """
 
     @classmethod
     def from_cfg(cls, gen: Mapping) -> "GeneratorInfo":
@@ -30,6 +48,7 @@ class GeneratorInfo:
             is_mux="n_tones" in gen,
             n_tones=gen.get("n_tones", 1),
             has_mixer=gen["has_mixer"],
+            f_dds=dds_range(gen),
         )
 
     def describe(self) -> str:
