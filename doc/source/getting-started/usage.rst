@@ -19,8 +19,8 @@ A list of the configurable variables (with values set to the default ones) is th
    export QIBOSOQ_PROGRAM_LOGGER_FILE=/home/xilinx/logs/program.log
    # program logger name
    export QIBOSOQ_PROGRAM_LOGGER_NAME=qick_logger
-   # bitsream path
-   export QIBOSOQ_BITSTREAM=/usr/local/share/pynq-venv/lib/python3.10/site-packages/qick/qick_111.bit
+   # bitstream path, a tProc v2 firmware (see the supported firmware)
+   export QIBOSOQ_BITSTREAM=/home/xilinx/jupyter_notebooks/qick_111_rfbv1_mux.bit
    # is an external clock used as a reference?
    export QIBOSOQ_EXT_CLK=False
 
@@ -38,8 +38,9 @@ To run the server:
     nohup sudo -E python -m qibosoq &
     sudo -E python -m qibosoq  # or with on-screen output
 
-When it starts, the server loads the bitstream and detects the firmware from it: the tProcessor version and, channel by channel, the generators (e.g. multiplexed or not) and the readouts (e.g. tProc-controlled or not, with a weighted buffer or not).
+When it starts, the server loads the bitstream and detects the firmware from it: the tProcessor and, channel by channel, the generators (e.g. multiplexed or not) and the readouts (e.g. tProc-controlled or not, with a weighted buffer or not).
 No configuration is needed for this, and the detected firmware is written in the log file.
+The server refuses to start if the firmware does not have a tProc v2 (see :ref:`supported-firmware`).
 Clients can read the same information with :func:`qibosoq.client.get_firmware_config`.
 
 The warnings that qick and qibosoq log while running a program are written in the main log file and sent back to the client with the results.

@@ -1,7 +1,7 @@
 Conditionals
 """"""""""""
 
-On tProc v2, a :class:`qibosoq.components.pulses.Conditional` measures a readout and plays some drive pulses depending on the result, during the sequence.
+A :class:`qibosoq.components.pulses.Conditional` measures a readout and plays some drive pulses depending on the result, during the sequence.
 It takes the place of an element in the sequence. For example, an active reset before the experiment:
 
 .. code-block:: python

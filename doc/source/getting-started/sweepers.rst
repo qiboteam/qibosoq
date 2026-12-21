@@ -31,10 +31,11 @@ The parameters attribute contains a list of parameter from :class:`qibosoq.compo
     * RELATIVE_PHASE
     * DELAY
     * BIAS
-    * DURATION (tProc v2 only)
+    * DURATION
 
-On tProc v2, the sweeps run in the tProc when possible. The others are unrolled in software,
+The sweeps run in the tProc when possible. The others are unrolled in software,
 with one program for each point, and the results keep the same shape. These are:
+
     * durations of readouts and of pulses that are not rectangular
     * amplitudes and durations of flux pulses that are not rectangular
     * biases of qubits that also play a flux pulse that is not rectangular

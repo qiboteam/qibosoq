@@ -53,7 +53,7 @@ In ``Qibosoq`` there is a object :class:`qibosoq.components.pulses.Pulse`:
     * wait ``start_delay`` if it's not zero
     * fire the pulse
 
-  On tProc v2 the ``start_delay`` cannot be negative: such a program would not run correctly, so it is rejected.
+  The ``start_delay`` cannot be negative: such a program would not run correctly, so it is rejected.
 
 * The ``name`` parameter can be chosen to be whatever, but should be a unique identifier of the pulse.
 * The adc parameter is not needed for drive pulse, but it is for readout pulses. Every readout pulse is composed of a pulse fired through the dac and acquired by the adc, so both are required.
