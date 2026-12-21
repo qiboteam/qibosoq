@@ -55,6 +55,15 @@ def mux_centre(freqs: List[float]) -> float:
     return (min(freqs) + max(freqs)) / 2
 
 
+def mux_tone(readout: Pulse, has_phase: bool) -> Tuple[int, float, float, float]:
+    """Return the settings of the mux tone playing ``readout``.
+
+    The phase is ignored by generators without tone phases.
+    """
+    phase = readout.relative_phase if has_phase else 0
+    return (readout.adc, readout.frequency, readout.amplitude, phase)
+
+
 def param_extremes(param) -> Tuple[float, float]:
     """Return the smallest and largest values of a (possibly swept) parameter."""
     if not isinstance(param, QickParam):
@@ -566,6 +575,8 @@ class BaseProgramV2(AveragerProgramV2):
         self.mux_tones: Dict[int, List[Pulse]] = {}
         # {id(readout): group index} for the readouts in multi_ro_pulses
         self.mux_group_of: Dict[int, int] = {}
+        # {id(readout): index of its tone in mux_tones}
+        self.mux_tone_of: Dict[int, int] = {}
         self.multi_ro_pulses = self.group_mux_ro()
         # pulse name of each group in multi_ro_pulses
         self.mux_group_pulses: List[str] = []
@@ -880,8 +891,7 @@ class BaseProgramV2(AveragerProgramV2):
         self.mux_group_pulses = []
         for group in self.multi_ro_pulses:
             dac = group[0].dac
-            tone_adcs = [tone.adc for tone in self.mux_tones[dac]]
-            mask = sorted(tone_adcs.index(readout.adc) for readout in group)
+            mask = sorted(self.mux_tone_of[id(readout)] for readout in group)
             name = f"mux_ro_{dac}_{'_'.join(str(idx) for idx in mask)}"
             if name not in self.pulses:
                 self.add_pulse(
@@ -1025,8 +1035,9 @@ class BaseProgramV2(AveragerProgramV2):
         A mux generator plays all its tones at once: consecutive readout pulses
         of the same mux generator, on different ADCs and with no delay in
         between, form one group played as a single pulse, e.g.
-        [[pulse1, pulse2], [pulse3]]. Each distinct ADC of a mux generator is
-        one tone, whose frequency and amplitude are fixed for the program.
+        [[pulse1, pulse2], [pulse3]]. The tones are fixed for the program, so
+        each distinct (ADC, frequency, amplitude, phase) of a mux generator
+        takes one of its tones.
         """
         mux_list: List[List[Pulse]] = []
         group: List[Pulse] = []
@@ -1040,10 +1051,8 @@ class BaseProgramV2(AveragerProgramV2):
                 continue
             if not isinstance(elem, Rectangular):
                 raise TypeError("Only rectangular pulses can be multiplexed")
-            if (
-                elem.relative_phase != 0
-                and not self.soccfg["gens"][elem.dac]["has_phase"]
-            ):
+            has_phase = self.soccfg["gens"][elem.dac]["has_phase"]
+            if elem.relative_phase != 0 and not has_phase:
                 logger.warning(
                     "Multiplexed generator %d has no tone phases, the phase of %s "
                     "is ignored.",
@@ -1052,20 +1061,25 @@ class BaseProgramV2(AveragerProgramV2):
                 )
 
             tones = self.mux_tones.setdefault(elem.dac, [])
-            tone = next((tone for tone in tones if tone.adc == elem.adc), None)
-            if tone is None:
+            index = next(
+                (
+                    idx
+                    for idx, tone in enumerate(tones)
+                    if mux_tone(tone, has_phase) == mux_tone(elem, has_phase)
+                ),
+                None,
+            )
+            if index is None:
                 n_tones = self.firmware.gens[elem.dac].n_tones
                 if len(tones) == n_tones:
                     raise ValueError(
-                        f"Multiplexed generator {elem.dac} supports {n_tones} tones "
-                        "(one per ADC)."
+                        f"Multiplexed generator {elem.dac} supports {n_tones} tones, "
+                        "one per distinct ADC, frequency, amplitude and phase "
+                        "of its readouts."
                     )
+                index = len(tones)
                 tones.append(elem)
-            elif (tone.frequency, tone.amplitude) != (elem.frequency, elem.amplitude):
-                raise ValueError(
-                    f"Multiplexed readouts of generator {elem.dac} on ADC "
-                    f"{elem.adc} must share the same frequency and amplitude."
-                )
+            self.mux_tone_of[id(elem)] = index
 
             if (
                 group
@@ -1093,14 +1107,16 @@ class BaseProgramV2(AveragerProgramV2):
             # f_dds / 2 around it
             centre = mux_centre(freqs)
             zone = 1 if centre < gen["fs"] / 2 else 2
-            mixer = {"mixer_freq": centre} if gen["has_mixer"] else {}
+            extra = {"mixer_freq": centre} if gen["has_mixer"] else {}
+            if gen["has_phase"]:
+                extra["mux_phases"] = [tone.relative_phase for tone in tones]
             self.declare_gen(
                 ch=dac,
                 nqz=zone,
                 mux_freqs=freqs,
                 mux_gains=[tone.amplitude for tone in tones],
                 ro_ch=tones[0].adc,
-                **mixer,
+                **extra,
             )
 
     def perform_experiment(
