@@ -352,6 +352,7 @@ def test_fix_mux4_generators(mocker, monkeypatch):
 
 
 def test_serve_fixes_mux4_before_qicksoc(mocker):
+    mocker.patch.object(server, "check_bitstream")
     calls = []
     mocker.patch.object(server, "fix_mux4_generators", lambda: calls.append("fix"))
     soc = {"tprocs": [], "gens": [], "readouts": []}
@@ -366,6 +367,7 @@ def test_serve_fixes_mux4_before_qicksoc(mocker):
 
 def test_serve_detects_firmware(mocker, soc):
     """The firmware is detected once, from the loaded qick config."""
+    mocker.patch.object(server, "check_bitstream")
     mocker.patch.object(server, "fix_mux4_generators")
     mocker.patch.object(server, "QickSoc", return_value=soc)
     tcp = mocker.patch.object(server, "TCPServer")
@@ -385,6 +387,7 @@ def test_serve_detects_firmware(mocker, soc):
 
 
 def test_serve_refuses_tproc_v1(mocker):
+    mocker.patch.object(server, "check_bitstream")
     soc = {"tprocs": [{"type": "axis_tproc64x32_x8"}], "gens": [], "readouts": []}
     mocker.patch.object(server, "fix_mux4_generators")
     mocker.patch.object(server, "QickSoc", return_value=soc)
@@ -491,3 +494,21 @@ def test_execute_program_software_sweep(mocker):
     result = execute_program(commands, soc, Firmware.from_soccfg(soc))
     assert perform.call_count == 3
     assert result == {"i": [[[1.0, 1.0, 1.0]]], "q": [[[2.0, 2.0, 2.0]]]}
+
+
+def test_check_bitstream(tmp_path):
+    with pytest.raises(RuntimeError, match="QIBOSOQ_BITSTREAM"):
+        server.check_bitstream("")
+    with pytest.raises(FileNotFoundError, match="QIBOSOQ_BITSTREAM"):
+        server.check_bitstream(str(tmp_path / "missing.bit"))
+    bitstream = tmp_path / "qick.bit"
+    bitstream.touch()
+    server.check_bitstream(str(bitstream))
+
+
+def test_serve_checks_the_bitstream_first(mocker):
+    mocker.patch.object(server.cfg, "QICKSOC_LOCATION", "")
+    soc = mocker.patch.object(server, "QickSoc")
+    with pytest.raises(RuntimeError, match="QIBOSOQ_BITSTREAM"):
+        server.serve("localhost", 0)
+    soc.assert_not_called()

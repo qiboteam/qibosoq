@@ -63,6 +63,9 @@ Supported firmware
 ``Qibosoq`` runs on QICK firmware with a tProc v2 (``qick_processor``) and needs the ``qick`` version given in ``pyproject.toml``.
 Firmware with a tProc v1 (``axis_tproc64x32_x8``), such as the bitstreams shipped with ``qick``, is supported only by ``Qibosoq`` 0.1.
 
+The ``firmwares`` folder of the repository has tProc v2 firmware for the ZCU216 and the RFSoC4x2, each with a ``README.txt``
+describing its channels and checks. The server loads one of them by default (see :doc:`usage`).
+
 The server detects the IPs of each channel from the firmware, so no configuration is needed:
 
 * generators: the arbitrary waveform ones (e.g. ``axis_signal_gen_v6``, ``axis_sg_int4_v2``) play any pulse,

@@ -38,7 +38,8 @@ changed using environment variables
 - Use of an external reference clock
 
 The generators and readouts of each channel (e.g. multiplexed or not) are
-detected from the loaded bitstream.
+detected from the loaded bitstream. By default the server loads the firmware of
+its board (ZCU216 or RFSoC4x2) from the `firmwares` folder.
 
 ## Supported firmware
 
