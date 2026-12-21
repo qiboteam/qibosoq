@@ -66,8 +66,8 @@ def check_not_mux(firmware: Firmware, pulse: Pulse):
         )
 
 
-def mux_centre(freqs: List[float]) -> float:
-    """Return the mixer frequency centring the tones of a mux generator (MHz)."""
+def centre_frequency(freqs: List[float]) -> float:
+    """Return the frequency centring ``freqs``, e.g. for a mixer (MHz)."""
     return (min(freqs) + max(freqs)) / 2
 
 
@@ -177,6 +177,9 @@ class BaseProgram(AveragerProgramV2):
         # readout-frequency sweep also moves the demodulation frequency, not
         # just the DAC pulse.
         self.ro_freq_sweeps: Dict[int, QickSweep1D] = {}
+        # {seq_idx: (start, stop)} swept frequencies (MHz), populated by sweep
+        # programs: the mixer of their generator must cover the whole range
+        self.swept_freqs: Dict[int, Tuple[float, float]] = {}
         # {seq_idx: name} readout config sent before each dynamic readout
         self.readout_config_names: Dict[int, str] = {}
         # seq idx of the readouts whose config differs from the previous
@@ -407,9 +410,29 @@ class BaseProgram(AveragerProgramV2):
                     f"All pulses in the sequence must belong to the same nqz zone. Found zones 1 and 2 for gen_ch {gen_ch} with frequencies {freq} and sampling rate {sampling_rate}."
                 )
         if self.soccfg["gens"][gen_ch]["has_mixer"]:
-            self.declare_gen(gen_ch, nqz=zone, mixer_freq=freq)
+            freqs = []
+            for pulse in pulse_sequence:
+                freqs.append(pulse.frequency)
+                freqs.extend(self.swept_freqs.get(self.element_index[id(pulse)], ()))
+            mixer = self.mixer_frequency(pulse_sequence[0].dac, freqs)
+            self.declare_gen(gen_ch, nqz=zone, mixer_freq=mixer)
         else:
             self.declare_gen(gen_ch, nqz=zone)
+
+    def mixer_frequency(self, gen_ch: int, freqs: List[float]) -> float:
+        """Return the mixer frequency centring ``freqs`` on generator ``gen_ch`` (MHz).
+
+        A generator with a mixer (e.g. axis_sg_int4_v2) plays only within
+        mixer +- f_dds / 2: beyond it, the DDS would wrap to another frequency.
+        """
+        span = max(freqs) - min(freqs)
+        f_dds = self.soccfg["gens"][gen_ch]["f_dds"]
+        if span > f_dds:
+            raise ValueError(
+                f"The frequencies of generator {gen_ch} span {span:.1f} MHz, but its "
+                f"DDS covers {f_dds:.1f} MHz around the mixer."
+            )
+        return centre_frequency(freqs)
 
     def batch_declare_gen(self, pulse_sequence: List[Pulse]):
         """Declare generators for all PulseSequence, one nqz zone per generator."""
@@ -490,7 +513,12 @@ class BaseProgram(AveragerProgramV2):
                 sampling_rate = self.soccfg["gens"][ro_gen_ch]["fs"]
                 zone = 1 if readout.frequency < sampling_rate / 2 else 2
                 if self.soccfg["gens"][ro_gen_ch]["has_mixer"]:
-                    self.declare_gen(ro_gen_ch, nqz=zone, mixer_freq=readout.frequency)
+                    freqs = [readout.frequency, *self.swept_freqs.get(idx, ())]
+                    self.declare_gen(
+                        ro_gen_ch,
+                        nqz=zone,
+                        mixer_freq=self.mixer_frequency(ro_gen_ch, freqs),
+                    )
                 else:
                     self.declare_gen(ro_gen_ch, nqz=zone)
 
@@ -876,7 +904,7 @@ class BaseProgram(AveragerProgramV2):
             freqs = [tone.frequency for tone in tones]
             # the tones are DDS offsets from the mixer, which can only reach
             # f_dds / 2 around it
-            centre = mux_centre(freqs)
+            centre = centre_frequency(freqs)
             zone = 1 if centre < gen["fs"] / 2 else 2
             extra = {"mixer_freq": centre} if gen["has_mixer"] else {}
             if gen["has_phase"]:

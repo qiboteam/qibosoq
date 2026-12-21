@@ -304,9 +304,24 @@ def log_initial_info(firmware: Firmware):
         logger.info("%s", line)
 
 
+def check_bitstream(path: str):
+    """Raise if there is no bitstream to load."""
+    if not path:
+        raise RuntimeError(
+            "No default firmware for this board, set QIBOSOQ_BITSTREAM to a tProc "
+            "v2 bitstream."
+        )
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            f"Bitstream {path} not found, set QIBOSOQ_BITSTREAM to a tProc v2 "
+            "bitstream."
+        )
+
+
 def serve(host, port):
     """Open the TCPServer and wait forever for connections."""
     # initialize QickSoc object (firmware and clocks)
+    check_bitstream(cfg.QICKSOC_LOCATION)
     TCPServer.allow_reuse_address = True
     with TCPServer((host, port), ConnectionHandler) as server:
         fix_mux4_generators()

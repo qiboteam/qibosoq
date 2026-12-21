@@ -19,14 +19,21 @@ A list of the configurable variables (with values set to the default ones) is th
    export QIBOSOQ_PROGRAM_LOGGER_FILE=/home/xilinx/logs/program.log
    # program logger name
    export QIBOSOQ_PROGRAM_LOGGER_NAME=qick_logger
-   # bitstream path, a tProc v2 firmware (see the supported firmware)
-   export QIBOSOQ_BITSTREAM=/home/xilinx/jupyter_notebooks/qick_111_rfbv1_mux.bit
+   # bitstream path, a tProc v2 firmware (default: the firmware of the board in firmwares/)
+   export QIBOSOQ_BITSTREAM=<path_to_qibosoq>/firmwares/zcu216_weighted/qick_216_weighted.bit
    # is an external clock used as a reference?
    export QIBOSOQ_EXT_CLK=False
 
 .. note::
 
     Boolean values in the configuration should be written in string form: True/False.
+
+.. note::
+
+    By default, the server loads the firmware of its board from the ``firmwares`` folder of the repository,
+    chosen by the ``BOARD`` environment variable that PYNQ sets (``ZCU216`` or ``RFSoC4x2``).
+    This works when ``qibosoq`` is installed from its source, the firmwares are not part of the package.
+    Otherwise, or to load another firmware, set ``QIBOSOQ_BITSTREAM``: the ``.hwh`` file must be next to the bitstream, with the same name.
 
 Running the server
 """"""""""""""""""

@@ -187,6 +187,8 @@ class ExecuteSweeps(FluxProgram, AveragerProgramV2):
                     self.sequence[jdx].start_delay = swept
                 else:
                     pulse_sweeps.setdefault(jdx, {})[par] = swept
+                    if par is Parameter.FREQUENCY:
+                        self.swept_freqs[jdx] = (start, stop)
                     # A readout-frequency sweep must also move the ADC
                     # down-conversion frequency, not only the DAC pulse.
                     # (mux readout sweeps are rejected in validate.)
@@ -267,8 +269,13 @@ def is_software_sweeper(
           tones are set at declaration
         - delays of multiplexed readouts played right after another readout
           of the same generator, which they can join in a single pulse
+        - frequencies of generators with a mixer (e.g. axis_sg_int4_v2) that
+          leave the DDS range around it, together with the other frequencies
+          of the generator: each point centres the mixer again
     """
-    for par, idx in zip(sweeper.parameters, sweeper.indexes):
+    for par, idx, start, stop in zip(
+        sweeper.parameters, sweeper.indexes, sweeper.starts, sweeper.stops
+    ):
         if par is Parameter.BIAS:
             dac = qubits[idx].dac if idx < len(qubits) else None
             if dac is not None and any(
@@ -296,6 +303,21 @@ def is_software_sweeper(
             and not firmware.readouts[target.adc].tproc_controlled
         ):
             return True
+        if (
+            par is Parameter.FREQUENCY
+            and isinstance(target, Pulse)
+            and firmware.gens[target.dac].has_mixer
+            and not firmware.gens[target.dac].is_mux
+        ):
+            freqs = [
+                elem.frequency
+                for elem in sequence
+                if isinstance(elem, Pulse) and elem.dac == target.dac
+            ]
+            freqs += [float(start), float(stop)]
+            f_dds = firmware.gens[target.dac].f_dds
+            if f_dds is not None and max(freqs) - min(freqs) > f_dds:
+                return True
         if is_mux_readout(firmware, target):
             if par in (
                 Parameter.FREQUENCY,

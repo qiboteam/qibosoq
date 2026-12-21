@@ -42,6 +42,8 @@ with one program for each point, and the results keep the same shape. These are:
     * frequencies of readouts configured by PYNQ (e.g. ``axis_readout_v2``)
     * frequencies, amplitudes and phases of multiplexed readouts
     * delays of multiplexed readouts played right after another readout of the same generator
+    * frequencies of generators with a mixer (e.g. ``axis_sg_int4_v2``) that do not fit in the range of their DDS, together with
+      the other frequencies of the generator: each point centres the mixer again
 
 A duration sweep does not move the following elements, since their ``start_delay`` counts
 from the start of the previous element. To move them, sweep their DELAY in the same sweeper.

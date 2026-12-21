@@ -50,11 +50,33 @@ def test_generators():
 
     assert len(firmware.gens) == 7
     assert firmware.gens[0] == GeneratorInfo(
-        type="axis_signal_gen_v6", is_mux=False, n_tones=1, has_mixer=False
+        type="axis_signal_gen_v6",
+        is_mux=False,
+        n_tones=1,
+        has_mixer=False,
+        f_dds=pytest.approx(6389.76),
     )
     assert firmware.gens[6] == GeneratorInfo(
-        type="axis_sg_mux4_v2", is_mux=True, n_tones=4, has_mixer=True
+        type="axis_sg_mux4_v2",
+        is_mux=True,
+        n_tones=4,
+        has_mixer=True,
+        f_dds=pytest.approx(1720.32),
     )
+
+
+def test_dds_range_without_f_dds():
+    """f_dds is fs / interpolation in qick, older configurations miss it."""
+    cfg = load_cfg("qick_config_v2_multiplexed.json")
+    for gen in cfg["gens"]:
+        del gen["f_dds"]
+    cfg["gens"][6]["interpolation"] = 4
+    gens = Firmware.from_soccfg(cfg).gens
+    assert gens[0].f_dds == pytest.approx(cfg["gens"][0]["fs"])
+    assert gens[6].f_dds == pytest.approx(cfg["gens"][6]["fs"] / 4)
+
+    del cfg["gens"][0]["fs"]
+    assert Firmware.from_soccfg(cfg).gens[0].f_dds is None
 
 
 def test_no_mux_generators():

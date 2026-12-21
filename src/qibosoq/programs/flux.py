@@ -291,8 +291,12 @@ class FluxProgram(BaseProgram):
         flux_chs = {qubit.dac for qubit in self.qubits if qubit.dac is not None}
         flux_chs |= {pulse.dac for pulse in self.pulse_sequence if pulse.type == "flux"}
         for flux_ch in sorted(flux_chs):
-            if not self.firmware.gens[flux_ch].is_mux:
-                self.declare_gen(flux_ch, nqz=1)
+            gen = self.firmware.gens[flux_ch]
+            if gen.is_mux:
+                continue
+            # flux pulses play at 0 Hz, a mixer stays at 0 too
+            mixer = {"mixer_freq": 0} if gen.has_mixer else {}
+            self.declare_gen(flux_ch, nqz=1, **mixer)
 
     def declare_gen_and_ro(self, sequence: List[Pulse]):
         """Declare all generators and readout frequencies.
