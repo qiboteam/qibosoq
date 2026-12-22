@@ -3,18 +3,24 @@
 import itertools
 import logging
 from dataclasses import replace
-from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from qick import NDAveragerProgram, QickSoc
+from qick import QickSoc
 from qick.asm_v2 import AveragerProgramV2, QickSweep1D
-from qick.averager_program import QickSweep, merge_sweeps
 
 import qibosoq.configuration as qibosoq_cfg
 from qibosoq.components.base import Config, Parameter, Qubit, Sweeper
-from qibosoq.components.pulses import Element, Pulse, Rectangular
+from qibosoq.components.pulses import (
+    Conditional,
+    Element,
+    Pulse,
+    Rectangular,
+    SequenceItem,
+    flatten_sequence,
+)
 from qibosoq.firmware import Firmware
-from qibosoq.programs.flux import FluxProgram, FluxProgramV2, delay_tag
+from qibosoq.programs.flux import FluxProgram, delay_tag
 
 logger = logging.getLogger(qibosoq_cfg.MAIN_LOGGER_NAME)
 
@@ -28,184 +34,19 @@ SWEPT_ATTRIBUTES = {
 """Element attribute set by each parameter of a software sweeper."""
 
 
-def reversed_sweepers(sweepers: Union[Sweeper, Iterable[Sweeper]]) -> List[Sweeper]:
-    """Ensure that sweepers is a list and reverse it.
-
-    This is because sweepers are handled by Qick in the opposite order.
-    """
-    if isinstance(sweepers, Sweeper):
-        return [sweepers]
-    return list(reversed(sweepers))  # type: ignore
-
-
-class ExecuteSweeps(FluxProgram, NDAveragerProgram):
-    """Class to execute arbitrary PulseSequences with a single sweep."""
-
-    def __init__(
-        self,
-        soc: QickSoc,
-        qpcfg: Config,
-        sequence: List[Element],
-        qubits: List[Qubit],
-        *sweepers: Sweeper,
-    ):
-        """Init function, sets sweepers parameters before calling super.__init__."""
-        self.sweepers = reversed_sweepers(sweepers)
-        super().__init__(soc, qpcfg, sequence, qubits)
-
-        self.reps = qpcfg.reps  # must be done after NDAveragerProgram init
-
-    def validate(self, sweeper: Sweeper):
-        """Check if a sweeper is valid.
-
-        In particular, it raises an error if:
-            - sweeper is on bias, but not enough information has been given with the qubit
-            - sweeper is on bias wih flux pulses in the sequence
-            - sweeper is on flux pulses
-            - sweeper is on duration
-            - sweeper has pulse paramaters and bias
-        """
-        for idx, par in enumerate(sweeper.parameters):
-            if par is Parameter.BIAS:
-                if any(pulse.type == "flux" for pulse in self.sequence):
-                    raise NotImplementedError(
-                        "Sweepers on bias are not compatible with flux pulses."
-                    )
-                if any(par is not Parameter.BIAS for par in sweeper.parameters):
-                    raise NotImplementedError(
-                        "Sweepers on bias cannot be swept at the same time with other sweepers."
-                    )
-                qubit = self.qubits[sweeper.indexes[idx]]
-                if qubit.dac is None or qubit.bias is None:
-                    raise ValueError(f"Bias swept qubit had incomplete values: {qubit}")
-            elif par is Parameter.DURATION:
-                raise NotImplementedError("Sweepers on duration are not implemented.")
-            else:
-                target = self.sequence[sweeper.indexes[idx]]
-                if target.type == "flux":
-                    raise NotImplementedError(
-                        "Sweepers on flux pulses are not implemented."
-                    )
-                if not isinstance(target, Pulse) and par is not Parameter.DELAY:
-                    # an acquisition has no generator registers to sweep
-                    raise NotImplementedError(
-                        f"Sweepers on {par.value} of an acquisition without "
-                        "pulse are not implemented."
-                    )
-
-    def add_sweep_info_bias(self, sweeper: Sweeper) -> List[Sweeper]:
-        """Generate RfsocSweep objects for biases.
-
-        Args:
-            sweeper: single qibolab sweeper object to register
-        """
-        sweep_list = []
-        for idx, jdx in enumerate(sweeper.indexes):
-            gen_ch = self.qubits[jdx].dac
-            if gen_ch is None:
-                raise ValueError("Qubit dac (flux bias) not provided.")
-            sweep_type = "gain"
-            std_register = self.get_gen_reg(gen_ch, sweep_type)
-            swept_register = self.new_gen_reg(gen_ch, name=f"sweep_bias_{gen_ch}")
-            self.bias_sweep_registers[gen_ch] = (swept_register, std_register)
-
-            max_gain = int(self.soccfg["gens"][gen_ch]["maxv"])
-            starts = (sweeper.starts * max_gain).astype(int)
-            stops = (sweeper.stops * max_gain).astype(int)
-
-            new_sweep = QickSweep(
-                self,
-                swept_register,  # sweeper_register
-                starts[idx],  # start
-                stops[idx],  # stop
-                sweeper.expts,  # number of points
-            )
-            sweep_list.append(new_sweep)
-        return sweep_list
-
-    def add_sweep_info(self, sweeper: Sweeper):
-        """Register RfsocSweep objects.
-
-        Args:
-            sweeper: single qibolab sweeper object to register
-        """
-        self.validate(sweeper)
-
-        if sweeper.parameters[0] is Parameter.BIAS:
-            sweep_list = self.add_sweep_info_bias(sweeper)
-            merged = merge_sweeps(sweep_list)
-            self.add_sweep(merged)
-            return
-
-        sweep_list = []
-        for idx, jdx in enumerate(sweeper.indexes):
-            pulse = self.sequence[jdx]
-            gen_ch = pulse.dac
-
-            sweep_type = sweeper.parameters[idx].value
-            register = self.get_gen_reg(gen_ch, sweep_type)
-
-            if sweeper.parameters[idx] is Parameter.AMPLITUDE:
-                max_gain = int(self.soccfg["gens"][gen_ch]["maxv"])
-                starts = (sweeper.starts * max_gain).astype(int)
-                stops = (sweeper.stops * max_gain).astype(int)
-            else:
-                starts = sweeper.starts
-                stops = sweeper.stops
-                if sweeper.parameters[idx] is Parameter.DELAY:
-                    # define a new register for the delay
-                    register = self.new_gen_reg(gen_ch, reg_type="time", tproc_reg=True)
-                    pulse.start_delay = register
-
-            new_sweep = QickSweep(
-                self,
-                register,  # sweeper_register
-                starts[idx],  # start
-                stops[idx],  # stop
-                sweeper.expts,  # number of points
-            )
-            sweep_list.append(new_sweep)
-
-        merged = merge_sweeps(sweep_list)
-        self.add_sweep(merged)
-
-    def initialize(self):
-        """Declre nyquist zones for all the DACs and all the readout frequencies.
-
-        Function called by AveragerProgram.__init__.
-        """
-        self.declare_zones_and_ro(self.pulse_sequence)
-
-        self.pulses_registered = True
-        for pulse in self.pulse_sequence:
-            if self.is_mux:
-                if pulse.type != "drive":
-                    continue
-            self.add_pulse_to_register(pulse)
-
-        for sweeper in self.sweepers:
-            self.add_sweep_info(sweeper)
-
-        for _, registers in self.bias_sweep_registers.items():
-            swept_reg, non_swept_reg = registers
-            non_swept_reg.set_to(swept_reg)
-
-        self.sync_all(self.wait_initialize)
-
-
-class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
-    """Class to execute PulseSequences with parameter sweeps on tProc v2.
+class ExecuteSweeps(FluxProgram, AveragerProgramV2):
+    """Class to execute PulseSequences with parameter sweeps.
 
     Each Sweeper maps to one loop level via add_loop.  Swept pulse parameters
     (freq, gain, phase, delay) are passed as QickSweep1D objects to add_pulse /
-    pulse(), which QICK v2 resolves into hardware loop instructions.
+    pulse(), which qick resolves into hardware loop instructions.
     """
 
     def __init__(
         self,
         soc: QickSoc,
         qpcfg: Config,
-        sequence: List[Element],
+        sequence: Sequence[SequenceItem],
         qubits: List[Qubit],
         *sweepers: Sweeper,
         weights: Optional[Dict[int, np.ndarray]] = None,
@@ -277,16 +118,28 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
     def validate(self, sweeper: Sweeper):
         """Raise if the sweeper requests an unsupported combination.
 
-        Sweepers that the tProc cannot run are rejected too: execute_sweeps_v2
+        Sweepers that the tProc cannot run are rejected too: execute_sweeps
         unrolls them in software.
         """
-        for par, jdx in zip(sweeper.parameters, sweeper.indexes):
+        for idx, (par, jdx) in enumerate(zip(sweeper.parameters, sweeper.indexes)):
+            if (
+                par is Parameter.DELAY
+                and min(sweeper.starts[idx], sweeper.stops[idx]) < 0
+            ):
+                raise ValueError(
+                    "Negative start_delay in a sweep: the tProc cannot go back "
+                    "in time."
+                )
             if par is Parameter.BIAS:
                 qubit = self.qubits[jdx]
                 if qubit.dac is None or qubit.bias is None:
                     raise ValueError(f"Bias swept qubit had incomplete values: {qubit}")
                 continue
             target = self.sequence[jdx]
+            if id(target) in self.conditionals:
+                raise NotImplementedError(
+                    "Sweepers on conditional elements are not implemented."
+                )
             if target.type == "flux":
                 if par in (Parameter.FREQUENCY, Parameter.RELATIVE_PHASE):
                     raise NotImplementedError(
@@ -303,7 +156,7 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         if is_software_sweeper(self.firmware, self.sequence, self.qubits, sweeper):
             raise NotImplementedError(
                 f"The tProc cannot run {sweeper}, it must be unrolled in software "
-                "(see execute_sweeps_v2)."
+                "(see execute_sweeps)."
             )
 
     def _initialize(self, cfg):
@@ -316,7 +169,7 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
             self.add_loop(f"sweep_{i}", count=sweeper.expts)
 
         # Build sweep lookup tables. self.bias_sweeps and self.ro_freq_sweeps are
-        # created empty in BaseProgramV2.__init__ (and consumed by
+        # created empty in BaseProgram.__init__ (and consumed by
         # register_bias_pulses/set_bias and declare_readout_freq); here we only
         # populate them, keeping a single source of truth for their defaults.
         # pulse_sweeps: {seq_idx: {Parameter: QickSweep1D}}
@@ -394,7 +247,7 @@ class ExecuteSweepsV2(FluxProgramV2, AveragerProgramV2):
         self.register_mux_readout_groups()
 
     def _body(self, cfg):
-        """Execute inside all sweep loops. Identical to ExecutePulseSequenceV2."""
+        """Execute inside all sweep loops. Identical to ExecutePulseSequence."""
         self.play_sequence()
 
 
@@ -471,7 +324,7 @@ def is_mux_readout(firmware: Firmware, elem: Element) -> bool:
 
 
 def set_sweeper_point(
-    sweeper: Sweeper, point: int, sequence: List[Element], qubits: List[Qubit]
+    sweeper: Sweeper, point: int, sequence: List[SequenceItem], qubits: List[Qubit]
 ):
     """Set the values of the ``point``-th step of ``sweeper`` in place.
 
@@ -487,32 +340,39 @@ def set_sweeper_point(
             setattr(sequence[idx], SWEPT_ATTRIBUTES[par], value)
 
 
-def execute_sweeps_v2(
+def execute_sweeps(
     soc: QickSoc,
     qpcfg: Config,
-    sequence: List[Element],
+    sequence: List[SequenceItem],
     qubits: List[Qubit],
     *sweepers: Sweeper,
     weights: Optional[Dict[int, np.ndarray]] = None,
     average: bool = True,
-    prepare: Optional[Callable[["ExecuteSweepsV2"], None]] = None,
+    prepare: Optional[Callable[["ExecuteSweeps"], None]] = None,
 ) -> Tuple[list, list]:
-    """Execute a sweep on tProc v2, unrolling in software what the tProc cannot run.
+    """Execute a sweep, unrolling in software what the tProc cannot run.
 
     The sweepers that the tProc cannot run (see is_software_sweeper) are
-    unrolled: one ExecuteSweepsV2 program per point, with the other sweepers
+    unrolled: one ExecuteSweeps program per point, with the other sweepers
     in hardware. The results have the layout of a single program, as if
     every sweeper ran in hardware. ``prepare`` is called with each program
     before its execution.
 
     Returns:
-        (toti, totq), as ExecuteSweepsV2.perform_experiment.
+        (toti, totq), as ExecuteSweeps.perform_experiment.
     """
     firmware = Firmware.from_soccfg(soc)
+    for sweeper in sweepers:
+        for par, jdx in zip(sweeper.parameters, sweeper.indexes):
+            if par is not Parameter.BIAS and isinstance(sequence[jdx], Conditional):
+                raise NotImplementedError(
+                    "Sweepers on conditional elements are not implemented."
+                )
+    elements, _ = flatten_sequence(sequence)
     software = [
         idx
         for idx, sweeper in enumerate(sweepers)
-        if is_software_sweeper(firmware, sequence, qubits, sweeper)
+        if is_software_sweeper(firmware, elements, qubits, sweeper)
     ]
     hardware = [idx for idx in range(len(sweepers)) if idx not in software]
     for idx in software:
@@ -537,7 +397,7 @@ def execute_sweeps_v2(
         point_qubits = [replace(qubit) for qubit in qubits]
         for idx, step in zip(software, point):
             set_sweeper_point(sweepers[idx], step, point_sequence, point_qubits)
-        program = ExecuteSweepsV2(
+        program = ExecuteSweeps(
             soc,
             qpcfg,
             point_sequence,

@@ -24,8 +24,8 @@ from qibosoq.components.pulses import Measurement, Rectangular
 from qibosoq.firmware import Firmware
 from qibosoq.log import define_loggers
 from qibosoq.programs.base import MAX_WEIGHT, WEIGHTED_BUFFER_GAIN
-from qibosoq.programs.pulse_sequence import ExecutePulseSequenceV2
-from qibosoq.programs.sweepers import ExecuteSweepsV2
+from qibosoq.programs.pulse_sequence import ExecutePulseSequence
+from qibosoq.programs.sweepers import ExecuteSweeps
 
 qibosoq.configuration.MAIN_LOGGER_FILE = "/tmp/test_log_rfsoc.log"
 qibosoq.configuration.PROGRAM_LOGGER_FILE = "/tmp/test_log2_rfsoc.log"
@@ -70,7 +70,7 @@ def n_samples(soc, adc, duration=0.1):
 
 def test_no_weights():
     soc = weighted_soc()
-    program = ExecutePulseSequenceV2(soc, Config(), [readout(0)], [Qubit()])
+    program = ExecutePulseSequence(soc, Config(), [readout(0)], [Qubit()])
     # qick loads its default weights (all ones)
     assert program.ro_chs[0]["weights"] is None
 
@@ -80,7 +80,7 @@ def test_weights_scaled_to_int16():
     length = n_samples(soc, 0)
     values = np.linspace(-1, 1, length) + 0.5j
 
-    program = ExecutePulseSequenceV2(
+    program = ExecutePulseSequence(
         soc, Config(), [readout(0)], [Qubit()], weights={0: values}
     )
 
@@ -93,7 +93,7 @@ def test_weights_scaled_to_int16():
 
 def test_weights_resampled_to_readout_length():
     soc = weighted_soc()
-    program = ExecutePulseSequenceV2(
+    program = ExecutePulseSequence(
         soc, Config(), [readout(0)], [Qubit()], weights={0: np.array([0.5, 0.5])}
     )
 
@@ -105,7 +105,7 @@ def test_weights_resampled_to_readout_length():
 
 def test_weights_on_static_readout():
     soc = weighted_soc("qick_config_v2_standard.json")
-    program = ExecutePulseSequenceV2(
+    program = ExecutePulseSequence(
         soc, Config(), [readout(0)], [Qubit()], weights={0: np.ones(4)}
     )
     assert program.ro_chs[0]["weights"].shape == (n_samples(soc, 0), 2)
@@ -116,7 +116,7 @@ def test_weights_on_measurement():
     measurement = Measurement(
         type="readout", frequency=100, start_delay=0, duration=0.1, adc=0, dac=6
     )
-    program = ExecutePulseSequenceV2(
+    program = ExecutePulseSequence(
         soc, Config(), [measurement], [Qubit()], weights={0: np.ones(4)}
     )
     assert program.ro_chs[0]["weights"] is not None
@@ -127,7 +127,7 @@ def test_weights_with_sweeps():
     sweeper = Sweeper(
         expts=3, parameters=[Parameter.AMPLITUDE], starts=[0], stops=[0.5], indexes=[0]
     )
-    program = ExecuteSweepsV2(
+    program = ExecuteSweeps(
         soc, Config(), [readout(0)], [Qubit()], sweeper, weights={0: np.ones(4)}
     )
     assert program.ro_chs[0]["weights"] is not None
@@ -136,7 +136,7 @@ def test_weights_with_sweeps():
 def test_weights_without_weighted_buffer():
     soc = weighted_soc(weighted=())
     with pytest.raises(ValueError, match="no weighted buffer"):
-        ExecutePulseSequenceV2(
+        ExecutePulseSequence(
             soc, Config(), [readout(0)], [Qubit()], weights={0: np.ones(4)}
         )
 
@@ -144,7 +144,7 @@ def test_weights_without_weighted_buffer():
 def test_weights_without_readout():
     soc = weighted_soc(weighted=(0, 1))
     with pytest.raises(ValueError, match="no readout on ADC 1"):
-        ExecutePulseSequenceV2(
+        ExecutePulseSequence(
             soc, Config(), [readout(0)], [Qubit()], weights={1: np.ones(4)}
         )
 
@@ -153,7 +153,7 @@ def test_weights_without_readout():
 def test_weights_out_of_range(value):
     soc = weighted_soc()
     with pytest.raises(ValueError, match="between -1 and 1"):
-        ExecutePulseSequenceV2(
+        ExecutePulseSequence(
             soc, Config(), [readout(0)], [Qubit()], weights={0: np.array([value])}
         )
 
@@ -165,14 +165,14 @@ def test_readout_longer_than_weights(weights):
     duration = 1.0
     assert n_samples(soc, 0, duration) > WGT_MAXLEN
     with pytest.raises(ValueError, match=f"at most {WGT_MAXLEN} weights"):
-        ExecutePulseSequenceV2(
+        ExecutePulseSequence(
             soc, Config(), [readout(0, duration)], [Qubit()], weights=weights
         )
 
 
 def test_unweighted_buffer_keeps_long_readouts():
     soc = weighted_soc(weighted=())
-    program = ExecutePulseSequenceV2(soc, Config(), [readout(0, 1.0)], [Qubit()])
+    program = ExecutePulseSequence(soc, Config(), [readout(0, 1.0)], [Qubit()])
     assert 0 in program.ro_chs
 
 
@@ -224,7 +224,7 @@ def test_weighted_buffer_result(average, weights, iq_offset):
     """The result is mean(w*x), undoing the gain and the offset of the buffer."""
     soc = weighted_soc(iq_offset=iq_offset)
     reps = 3
-    program = ExecutePulseSequenceV2(
+    program = ExecutePulseSequence(
         soc,
         Config(reps=reps),
         [readout(0)],
@@ -253,7 +253,7 @@ def test_weighted_buffer_result(average, weights, iq_offset):
 def test_weighted_buffer_decimated(weights, iq_offset):
     """The decimated trace is w*x, sample by sample."""
     soc = weighted_soc(iq_offset=iq_offset)
-    program = ExecutePulseSequenceV2(
+    program = ExecutePulseSequence(
         soc,
         Config(),
         [readout(0)],
@@ -275,7 +275,7 @@ def test_weighted_buffer_decimated(weights, iq_offset):
 
 def test_plain_buffer_unchanged():
     soc = weighted_soc(weighted=(), iq_offset=-0.5)
-    program = ExecutePulseSequenceV2(soc, Config(), [readout(0)], [Qubit()])
+    program = ExecutePulseSequence(soc, Config(), [readout(0)], [Qubit()])
     trace = np.arange(8.0).reshape(4, 2)
 
     (corrected,) = program.correct_decimated([trace])
@@ -339,9 +339,9 @@ def commands(opcode=OperationCode.EXECUTE_PULSE_SEQUENCE, **extra):
 @pytest.mark.parametrize(
     "opcode, program",
     [
-        (OperationCode.EXECUTE_PULSE_SEQUENCE, "qibosoq.server.ExecutePulseSequenceV2"),
-        # sweeps are run by execute_sweeps_v2
-        (OperationCode.EXECUTE_SWEEPS, "qibosoq.programs.sweepers.ExecuteSweepsV2"),
+        (OperationCode.EXECUTE_PULSE_SEQUENCE, "qibosoq.server.ExecutePulseSequence"),
+        # sweeps are run by execute_sweeps
+        (OperationCode.EXECUTE_SWEEPS, "qibosoq.programs.sweepers.ExecuteSweeps"),
     ],
 )
 def test_execute_program_passes_weights(mocker, opcode, program):
@@ -382,12 +382,6 @@ def test_execute_program_raw_corrected(mocker):
     expected = (trace @ np.array([1, 1j])) / WEIGHTED_BUFFER_GAIN
     np.testing.assert_allclose(result["i"], [[expected.real]])
     np.testing.assert_allclose(result["q"], [[expected.imag]])
-
-
-def test_execute_program_weights_v1():
-    soc = qick.QickConfig(str(CONFIGS / "qick_config_standard.json"))
-    with pytest.raises(NotImplementedError, match="tProc v2"):
-        server.execute_program(commands(), soc, Firmware.from_soccfg(soc))
 
 
 # client

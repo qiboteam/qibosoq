@@ -35,7 +35,17 @@ changed using environment variables
 - Paths of log files
 - Name of python loggers
 - Path of bitstream
-- Type of readout (multiplexed or not, depending on the loaded bitstream)
+- Use of an external reference clock
+
+The generators and readouts of each channel (e.g. multiplexed or not) are
+detected from the loaded bitstream.
+
+## Supported firmware
+
+Qibosoq runs on QICK firmware with a tProc v2 (`qick_processor`). Firmware with
+a tProc v1 is supported only by Qibosoq 0.1. The supported generators, readouts
+and buffers are listed in the
+[documentation](https://qibo.science/qibosoq/stable/getting-started/installation.html#supported-firmware).
 
 ## Run the server
 
@@ -61,13 +71,14 @@ QICK is an evolving project, and as such, Qibosoq frequently adapts to its
 changes to ensure ongoing support. The table below provides a brief overview of
 the supported QICK versions corresponding to specific Qibosoq releases.
 
-| Qibosoq version  | Supported QICK version |
-| ---------------- | ---------------------- |
-| 0.1.0            | 0.2.135                |
-| 0.1.1            | >=0.2.165, <=0.2.181   |
-| >=0.1.2, <=0.1.4 | >=0.2.211, <=0.2.249   |
-| 0.1.5            | 0.2.291                |
-| 0.1.6            | >=0.2.421              |
+| Qibosoq version  | Supported QICK version  |
+| ---------------- | ----------------------- |
+| 0.1.0            | 0.2.135                 |
+| 0.1.1            | >=0.2.165, <=0.2.181    |
+| >=0.1.2, <=0.1.4 | >=0.2.211, <=0.2.249    |
+| 0.1.5            | 0.2.291                 |
+| 0.1.6            | >=0.2.421               |
+| 0.2.0            | 0.2.421 (tProc v2 only) |
 
 ### TII boards
 

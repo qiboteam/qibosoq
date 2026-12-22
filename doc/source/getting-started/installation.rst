@@ -42,9 +42,8 @@ Now the installation can be done in normal mode or in developer mode (using ``po
     sudo -E python -m pip install <path_to_qibosoq>  # normal mode
     sudo -E python -m poetry install <path_to_qibosoq> # developer mode
 
-Finally, on boards running with ``Python 3.8`` the standard installation method for developer mode does not work,
-since it requires a version of Poetry not supported. In this case, it is mandatory to pass through the provided
-legacy installation script via sudo:
+Finally, if Poetry cannot be used on the board, the provided installation script installs ``qibosoq`` in developer mode
+in the PYNQ virtual environment (``/usr/local/share/pynq-venv``). It must be run via sudo:
 
 .. code-block:: bash
 
@@ -55,3 +54,22 @@ And to uninstall it:
 .. code-block:: bash
 
     sudo <path_to_qibosoq>/qibosoq/dev-uninstall.bash
+
+.. _supported-firmware:
+
+Supported firmware
+""""""""""""""""""
+
+``Qibosoq`` runs on QICK firmware with a tProc v2 (``qick_processor``) and needs the ``qick`` version given in ``pyproject.toml``.
+Firmware with a tProc v1 (``axis_tproc64x32_x8``), such as the bitstreams shipped with ``qick``, is supported only by ``Qibosoq`` 0.1.
+
+The server detects the IPs of each channel from the firmware, so no configuration is needed:
+
+* generators: the arbitrary waveform ones (e.g. ``axis_signal_gen_v6``, ``axis_sg_int4_v2``) play any pulse,
+  the multiplexed ones (e.g. ``axis_sg_mux4_v2``, ``axis_sg_mux8_v1``, ``axis_sg_mixmux8_v1``) play only rectangular readout pulses
+  (see :doc:`pulses`)
+* readouts: the static ones (configured by PYNQ, e.g. ``axis_readout_v2``, ``axis_pfb_readout_v2``) take a single frequency per program,
+  the dynamic ones (configured by the tProc, e.g. ``axis_dyn_readout_v1``) can change frequency within a sequence
+* buffers: ``axis_avg_buffer``, or ``axis_weighted_buffer`` to weight the readout samples (see :doc:`communication`)
+
+Some features need specific IPs: weighted readouts need a weighted buffer, and conditionals need a dynamic readout (see :doc:`conditional`).

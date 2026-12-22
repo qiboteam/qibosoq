@@ -20,63 +20,10 @@ from qibosoq.programs.flux import flux_envelope
 from qibosoq.programs.pulse_sequence import ExecutePulseSequence
 
 
-@pytest.fixture(params=[False, True])
+@pytest.fixture(params=["standard", "dynamic", "multiplexed"])
 def soc(request):
-    if request.param:
-        file = "qick_config_multiplexed.json"
-    else:
-        file = "qick_config_standard.json"
-    soc = qick.QickConfig(str(pathlib.Path(__file__).parent / file))
-
-    def mock():
-        pass
-
-    soc.reset_gens = mock
-    return soc
-
-
-@pytest.fixture
-def execute_pulse_sequence(soc):
-    config = Config()
-    sequence = [
-        Rectangular(
-            frequency=100,
-            amplitude=0.1,
-            relative_phase=0,
-            start_delay=0,
-            duration=0.04,
-            name="pulse0",
-            type="drive",
-            dac=3,
-            adc=0,
-        ),
-        Rectangular(
-            frequency=0,
-            amplitude=0.1,
-            relative_phase=0,
-            start_delay=0,
-            duration=0.04,
-            name="pulse_flux",
-            type="flux",
-            dac=1,
-            adc=0,
-        ),
-        Rectangular(
-            frequency=100,
-            amplitude=0.1,
-            relative_phase=0,
-            start_delay=0,
-            duration=0.04,
-            name="pulse1",
-            type="readout",
-            dac=6,
-            adc=0,
-        ),
-    ]
-    qubits = [Qubit()]
-
-    program = ExecutePulseSequence(soc, config, sequence, qubits)
-    return program
+    file = f"qick_config_v2_{request.param}.json"
+    return qick.QickConfig(str(pathlib.Path(__file__).parent / file))
 
 
 def test_set_bias(soc):
@@ -201,8 +148,7 @@ def test_flux_body(soc):
     ]
     qubits = [Qubit(10, 0), Qubit(0, None), Qubit(0, 1)]
 
-    program = ExecutePulseSequence(soc, config, sequence, qubits)
-    program.body()
+    ExecutePulseSequence(soc, config, sequence, qubits)
 
     qubits_2 = [Qubit(dac=1, bias=0.95)]
     with pytest.raises(ValueError):
@@ -222,8 +168,7 @@ def test_flux_body(soc):
             rel_sigma=5,
         )
     )
-    program = ExecutePulseSequence(soc, config, sequence, qubits)
-    program.body()
+    ExecutePulseSequence(soc, config, sequence, qubits)
 
 
 def test_flux_repeated_name_with_different_amplitude(soc):
@@ -271,35 +216,6 @@ def test_drive_envelopes_differ_by_duration(soc):
     ]
     program = ExecutePulseSequence(soc, config, sequence, [Qubit()])
     assert len(program.envelopes[3]["envs"]) == 2
-
-
-def test_bias_held_through_relaxation(soc):
-    """The bias goes back to zero only after the last shot."""
-    sequence = [
-        Rectangular(
-            frequency=100,
-            amplitude=0.1,
-            relative_phase=0,
-            start_delay=0,
-            duration=0.04,
-            name="readout",
-            type="readout",
-            dac=6,
-            adc=0,
-        )
-    ]
-    program = ExecutePulseSequence(soc, Config(), sequence, [Qubit(bias=0.3, dac=2)])
-    names = [inst["name"] for inst in program.prog_list]
-    # the bias registers are written by "set" instructions on the flux DAC
-    flux_sets = [
-        idx
-        for idx, inst in enumerate(program.prog_list)
-        if inst["name"] == "set"
-        and inst["args"][0] == program.soccfg["gens"][2]["tproc_ch"]
-    ]
-    loop_end = names.index("loopnz")
-    assert flux_sets[0] < loop_end < flux_sets[-1]
-    assert len(flux_sets) == 2
 
 
 def flux_pulse(cls, **kw):

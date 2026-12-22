@@ -47,7 +47,7 @@ If the operation code is ``OperationCode.EXECUTE_SWEEPS = 3`` then also another 
         "sweepers": list
     }
 
-The operation codes that execute a program also accept optional weights, for the readouts with a weighted buffer (tProc v2 only):
+The operation codes that execute a program also accept optional weights, for the readouts with a weighted buffer:
 
 .. code-block::
 

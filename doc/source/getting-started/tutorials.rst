@@ -311,7 +311,7 @@ A sweeper is a fast scan on a pulse parameter, executed on the FPGA logic to max
 Weighted readouts
 """""""""""""""""
 
-On a firmware with weighted buffers (tProc v2), each readout sample can be weighted before the average, for example with an optimal integration kernel.
+On a firmware with weighted buffers, each readout sample can be weighted before the average, for example with an optimal integration kernel.
 The weights are given for each ADC, as complex values with I and Q between -1 and 1, in the ``weights`` key of the commands:
 
 .. code-block:: python
