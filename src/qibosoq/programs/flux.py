@@ -1,7 +1,7 @@
 """Flux program used by qibosoq to execute sequences and sweeps."""
 
 import logging
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 from qick import QickSoc
@@ -20,6 +20,7 @@ from qibosoq.components.pulses import (
     Hann,
     Pulse,
     Rectangular,
+    SequenceItem,
     samples_digest,
 )
 from qibosoq.programs.base import (
@@ -263,7 +264,7 @@ class FluxProgramV2(BaseProgramV2):
         self,
         soc: QickSoc,
         qpcfg: Config,
-        sequence: List[Element],
+        sequence: Sequence[SequenceItem],
         qubits: List[Qubit],
         *,
         weights: Optional[Dict[int, np.ndarray]] = None,
@@ -350,13 +351,16 @@ class FluxProgramV2(BaseProgramV2):
         """
         self.set_bias("sweetspot")
 
-        for pulse in self.sequence:
+        # the pulses of the conditional branches are played by their conditional
+        for pulse in self.sequence[: self.played]:
             # swept delays are tagged, to read their rounded values back
             tag = None
             if not isinstance(pulse.start_delay, (int, float)):
                 tag = delay_tag(self.element_index[id(pulse)])
             self.delay(pulse.start_delay, tag=tag)
-            if pulse.type == "readout":
+            if id(pulse) in self.conditionals:
+                self.execute_conditional(self.conditionals[id(pulse)])
+            elif pulse.type == "readout":
                 group_idx = self.mux_group_of.get(id(pulse))
                 if group_idx is None:
                     self.execute_readout(pulse)
@@ -493,3 +497,4 @@ class FluxProgramV2(BaseProgramV2):
             ]
         )
         self.declare_readout_freq()
+        self.register_conditionals()

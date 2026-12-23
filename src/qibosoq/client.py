@@ -11,6 +11,7 @@ import numpy as np
 from qick import QickConfig
 
 from qibosoq.components.base import OperationCode, Parameter
+from qibosoq.components.pulses import Element
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ def check_valid_swept_seq(sweepers: List, sequence: List):
     for sweeper in sweepers:
         pars = [par for par in sweeper.parameters if par is not Parameter.DELAY]
         if len(pars) > 0:
-            idxs = [pulse.dac for pulse in sequence]
+            idxs = [elem.dac for elem in sequence if isinstance(elem, Element)]
             if len(idxs) > len(set(idxs)):
                 raise RuntimeError("In sweepers, DAC must be uniquely used.")
 

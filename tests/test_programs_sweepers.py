@@ -1158,3 +1158,25 @@ def test_frequency_rounding_info(soc_v2_dynamic, caplog):
     assert any(
         "frequency" in r.getMessage() and r.levelname == "INFO" for r in caplog.records
     )
+
+
+def test_negative_start_delay_is_rejected(soc_v2):
+    """A v2 program going back in time does not run on the board."""
+    sequence = v2_sequence()
+    sequence[1] = replace(sequence[1], start_delay=-0.02)
+    with pytest.raises(ValueError, match="Negative start_delay"):
+        ExecuteSweepsV2(
+            soc_v2, Config(), sequence, [Qubit()], sweep(Parameter.AMPLITUDE, 0, 0.5, 0)
+        )
+
+
+@pytest.mark.parametrize("starts, stops", [(-0.1, 0.2), (0.2, -0.1)])
+def test_negative_delay_sweep_is_rejected(soc_v2, starts, stops):
+    with pytest.raises(ValueError, match="Negative start_delay"):
+        ExecuteSweepsV2(
+            soc_v2,
+            Config(),
+            v2_sequence(),
+            [Qubit()],
+            sweep(Parameter.DELAY, starts, stops, 1),
+        )
